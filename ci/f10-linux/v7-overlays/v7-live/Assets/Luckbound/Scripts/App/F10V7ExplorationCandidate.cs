@@ -39,7 +39,7 @@ namespace Luckbound.App
         internal sealed class Prepared
         {
             internal readonly string _sourceJson;
-            internal readonly string _nextStateJson;
+            private readonly ExpeditionSaveDataV7 _nextState;
             internal readonly string _commonCandidateJson;
             internal readonly string _candidateInventorySnapshotJson;
             internal readonly string _sourceCheckpointJson;
@@ -56,7 +56,7 @@ namespace Luckbound.App
                 PreparedOperation operation, string sourceCheckpointJson)
             {
                 _sourceJson = sourceJson;
-                _nextStateJson = JsonUtility.ToJson(SaveV7Clone.Clone(nextState));
+                _nextState = SaveV7Clone.Clone(nextState);
                 _commonCandidateJson = JsonUtility.ToJson(commonCandidate.Clone());
                 _candidateInventorySnapshotJson = JsonUtility.ToJson(candidateRun.Inventory.CreateSnapshot());
                 _sourceCheckpointJson = sourceCheckpointJson;
@@ -70,6 +70,8 @@ namespace Luckbound.App
             }
 
             internal ExpeditionRunConfiguration CandidateRun => _candidateRun;
+
+            internal ExpeditionSaveDataV7 CopyNextState() => SaveV7Clone.Clone(_nextState);
 
             /// <summary>Returns a fresh detached common view on every read.</summary>
             internal ExpeditionSaveData CommonCandidate =>
@@ -220,7 +222,6 @@ namespace Luckbound.App
             if (prepared == null || capturedCommonCandidate == null || prepared._candidateRun == null ||
                 prepared._candidateRun.Inventory == null || prepared._registry == null ||
                 prepared._targetPin == null || string.IsNullOrWhiteSpace(prepared._sourceJson) ||
-                string.IsNullOrWhiteSpace(prepared._nextStateJson) ||
                 string.IsNullOrWhiteSpace(prepared._commonCandidateJson) ||
                 string.IsNullOrWhiteSpace(prepared._candidateInventorySnapshotJson))
                 return Fail("A complete prepared candidate and detached resource capture are required.", out error);
@@ -255,9 +256,9 @@ namespace Luckbound.App
                 return Fail("The captured common candidate changed fields outside live health, energy, maximums, and potion charges.", out error);
 
             ExpeditionSaveDataV7 nextState;
-            try { nextState = JsonUtility.FromJson<ExpeditionSaveDataV7>(prepared._nextStateJson); }
+            try { nextState = prepared.CopyNextState(); }
             catch (Exception exception)
-            { return Fail("The private prepared V7 target could not be restored: " + exception.Message, out error); }
+            { return Fail("The private prepared V7 target could not be copied: " + exception.Message, out error); }
             if (nextState == null)
                 return Fail("The private prepared V7 target is missing.", out error);
             nextState.maximumHealth = capturedCommonCandidate.maximumHealth;

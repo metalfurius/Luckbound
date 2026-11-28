@@ -45,6 +45,25 @@ namespace Luckbound.Tests.PlayMode
             Assert.That(prepared.CacheOutcome.WasReplay, Is.False);
             Assert.That(prepared.ResultId, Is.Empty);
             Assert.That(prepared.ResultJson, Is.Empty);
+
+            ExpeditionSaveDataV7 firstTargetCopy = prepared.CopyNextState();
+            EncounterPlanNodeBindingSaveDataV7 firstNoneBinding = firstTargetCopy.encounterPlanPin.bindings
+                .First(binding => binding.mode == EncounterCatalogBindingMode.None);
+            Assert.That(firstNoneBinding.encounterId, Is.Null);
+            Assert.That(firstNoneBinding.definitionSha256, Is.Null);
+            Assert.That(firstNoneBinding.variantId, Is.Null);
+            firstNoneBinding.encounterId = "mutated.encounter";
+            firstNoneBinding.definitionSha256 = "mutated.digest";
+            firstNoneBinding.variantId = "mutated.variant";
+
+            ExpeditionSaveDataV7 secondTargetCopy = prepared.CopyNextState();
+            EncounterPlanNodeBindingSaveDataV7 secondNoneBinding = secondTargetCopy.encounterPlanPin.bindings
+                .First(binding => binding.mode == EncounterCatalogBindingMode.None);
+            Assert.That(secondNoneBinding.encounterId, Is.Null,
+                "A mutated V7 target copy must not change the next detached copy.");
+            Assert.That(secondNoneBinding.definitionSha256, Is.Null);
+            Assert.That(secondNoneBinding.variantId, Is.Null);
+
             Assert.That(prepared.CandidateRun.Inventory.Gold - sourceGold,
                 Is.EqualTo(ResolveCacheReward(fixture).Gold));
             Assert.That(fixture.Run.Inventory.Gold, Is.EqualTo(sourceGold), "Source run inventory must remain detached.");
