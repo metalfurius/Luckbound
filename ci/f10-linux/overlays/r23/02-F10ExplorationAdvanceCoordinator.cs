@@ -34,6 +34,7 @@ namespace Luckbound.App
 
         private ApplicationBootstrapper _application;
         private ExpeditionGameplayComposition _composition;
+        private F10DiagnosticSceneRunner _diagnosticRunner;
         private ExpeditionSessionReadinessRegistration _registration;
         private RoomLifetimeScope _scope;
         private PlayerMotor2D _player;
@@ -97,6 +98,7 @@ namespace Luckbound.App
                 attachment.Scope.gameObject.AddComponent<F10ExplorationAdvanceCoordinator>();
             coordinator._application = application;
             coordinator._composition = composition;
+            coordinator._diagnosticRunner = composition.GetComponentInParent<F10DiagnosticSceneRunner>();
             coordinator._registration = attachment.Registration;
             coordinator._scope = attachment.Scope;
             coordinator._player = attachment.Player;
@@ -587,6 +589,39 @@ namespace Luckbound.App
             _activatedConfirmed |= activated;
             _retryExactPendingAdvance = _application != null && _application.HasPendingRoomAdvance;
             _hadPendingRoomAdvance |= _retryExactPendingAdvance;
+
+            if (activated)
+            {
+                RoomAdvanceCommitResult continuationResult = _lastOutcome as RoomAdvanceCommitResult;
+                if (continuationResult != null)
+                    _diagnosticRunner?.RetainE1V6CheckpointContinuationResult(
+                        continuationResult, _application, _composition, _registration);
+                try
+                {
+                    if (_registration == null)
+                        throw new InvalidOperationException("The exact V6 registration is unavailable after Guardian activation.");
+                    _registration.ContinueV6CheckpointAfterConfirmedActivation();
+                    _diagnosticRunner?.ClearE1V6CheckpointContinuationResult(
+                        continuationResult, _application, _composition, _registration);
+                    _retryExactPendingAdvance = false;
+                    _state = F10ExplorationAdvanceState.Completed;
+                    _error = string.Empty;
+                    return;
+                }
+                catch (Exception exception)
+                {
+                    if (_registration == null || !_registration.HasPendingV6CheckpointContinuation)
+                        _diagnosticRunner?.ClearE1V6CheckpointContinuationResult(
+                            continuationResult, _application, _composition, _registration);
+                    _state = _registration != null && _registration.HasPendingV6CheckpointContinuation
+                        ? F10ExplorationAdvanceState.PendingRetry
+                        : F10ExplorationAdvanceState.Failed;
+                    _error = "The durable E1-to-Guardian result is retained, but its V6 checkpoint continuation failed: " +
+                        exception.Message;
+                    return;
+                }
+            }
+
             if (TryReconcileSavedActivation()) return;
 
             if (_retryExactPendingAdvance)
@@ -651,13 +686,22 @@ namespace Luckbound.App
                 _application.IsRoomAdvanceInFlight || _application.HasPendingSessionMutation)
                 return false;
 
+            RoomAdvanceCommitResult continuationResult = _lastOutcome as RoomAdvanceCommitResult;
+            if (continuationResult != null)
+                _diagnosticRunner?.RetainE1V6CheckpointContinuationResult(
+                    continuationResult, _application, _composition, registration);
             try { registration.ContinueV6CheckpointAfterConfirmedActivation(); }
             catch (Exception exception)
             {
+                if (!registration.HasPendingV6CheckpointContinuation)
+                    _diagnosticRunner?.ClearE1V6CheckpointContinuationResult(
+                        continuationResult, _application, _composition, registration);
                 _error = "The exact durable Guardian activation could not continue its V6 checkpoint witness: " + exception.Message;
                 return false;
             }
 
+            _diagnosticRunner?.ClearE1V6CheckpointContinuationResult(
+                continuationResult, _application, _composition, registration);
             _persistedConfirmed = true;
             _activatedConfirmed = true;
             _retryExactPendingAdvance = false;
@@ -740,6 +784,7 @@ namespace Luckbound.App
         private void Update()
         {
             if (_state == F10ExplorationAdvanceState.Completed) return;
+            if (_registration != null && _registration.HasPendingV6CheckpointContinuation) return;
             TryReconcileSavedActivation();
         }
 

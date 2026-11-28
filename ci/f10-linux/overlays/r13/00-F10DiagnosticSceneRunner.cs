@@ -43,6 +43,11 @@ namespace Luckbound.App
         private bool _c1RoomAdvanceFreshRetryAvailable;
         private bool _c1RoomAdvanceCompleted;
         private string _c1RoomAdvanceMessage = string.Empty;
+        private RoomAdvanceCommitResult _c1CheckpointContinuationResult;
+        private RoomAdvanceCommitResult _e1CheckpointContinuationResult;
+        private ApplicationBootstrapper _e1CheckpointContinuationApplication;
+        private ExpeditionGameplayComposition _e1CheckpointContinuationComposition;
+        private ExpeditionSessionReadinessRegistration _e1CheckpointContinuationRegistration;
         private bool _explorationAttachAttempted;
         private string _explorationAttachError = string.Empty;
         private bool _explorationRetryInFlight;
@@ -55,6 +60,7 @@ namespace Luckbound.App
         private bool _guardianRoomAdvanceFreshRetryAvailable;
         private bool _guardianRoomAdvanceCompleted;
         private string _guardianRoomAdvanceMessage = string.Empty;
+        private RoomAdvanceCommitResult _guardianCheckpointContinuationResult;
         private F10ExtractionSettlementCoordinator _extractionSettlement;
         private bool _extractionAttachAttempted;
         private bool _extractionCoordinatorAttached;
@@ -63,6 +69,8 @@ namespace Luckbound.App
         private bool _extractionRetryInFlight;
         private Text _tutorialStatus;
         private Button _tutorialRetry;
+        private bool _v6CheckpointContinuationRetryInFlight;
+        private string _v6CheckpointContinuationError = string.Empty;
         private static F10DiagnosticSessionMode? _nextSessionModeForEditor;
 
         private const string TutorialNodeId = "sample.tutorial";
@@ -212,6 +220,14 @@ namespace Luckbound.App
         private void Update()
         {
             if (_tutorialStatus == null || _tutorialRetry == null) return;
+            if (TryGetPendingV6CheckpointContinuation(out _))
+            {
+                _tutorialRetry.gameObject.SetActive(!_v6CheckpointContinuationRetryInFlight);
+                _tutorialStatus.text = string.IsNullOrEmpty(_v6CheckpointContinuationError)
+                    ? "Resultado durable confirmado · reintenta la continuidad del checkpoint"
+                    : "Resultado durable confirmado · continuidad pendiente · " + _v6CheckpointContinuationError;
+                return;
+            }
             if (TryShowDurableExtractionResult()) return;
             if (Composition != null && Composition.RoomTransitions != null &&
                 Composition.RoomTransitions.CurrentNodeId == F10TechnicalEncounterPlanProvider.C1NodeId)
@@ -270,6 +286,12 @@ namespace Luckbound.App
 
         private async void RetryTutorial()
         {
+            if (TryGetPendingV6CheckpointContinuation(out ExpeditionSessionReadinessRegistration pendingRegistration))
+            {
+                RetryPendingV6CheckpointContinuation(pendingRegistration);
+                return;
+            }
+
             if (IsCurrentNode(F10TechnicalEncounterPlanProvider.C1NodeId))
             {
                 if (_c1RoomAdvanceInFlight) return;
@@ -493,9 +515,14 @@ namespace Luckbound.App
         private void ApplyC1RoomAdvanceResult(RoomAdvanceCommitResult result, bool allowFreshRetry)
         {
             bool activated = result != null && result.Succeeded && !result.Pending && result.Activated;
-            if (activated) ContinueV6CheckpointAfterActivatedRoom();
+            if (activated && !TryContinueV6CheckpointForC1(result)) return;
+            ApplyC1RoomAdvanceState(result, allowFreshRetry);
+        }
+
+        private void ApplyC1RoomAdvanceState(RoomAdvanceCommitResult result, bool allowFreshRetry)
+        {
             _c1RoomAdvancePending = IsC1PendingAdvanceResult(result);
-            _c1RoomAdvanceCompleted = activated;
+            _c1RoomAdvanceCompleted = result != null && result.Succeeded && !result.Pending && result.Activated;
             _c1RoomAdvanceFreshRetryAvailable = allowFreshRetry && result != null &&
                 !result.Succeeded && !result.Pending;
 
@@ -515,7 +542,8 @@ namespace Luckbound.App
         {
             if (_tutorialStatus == null || _tutorialRetry == null) return;
             _tutorialRetry.gameObject.SetActive(!_c1RoomAdvanceInFlight &&
-                (_c1RoomAdvancePending || _c1RoomAdvanceFreshRetryAvailable));
+                (_c1RoomAdvancePending || _c1RoomAdvanceFreshRetryAvailable ||
+                 _c1CheckpointContinuationResult != null));
             _tutorialStatus.text = _c1RoomAdvanceMessage;
         }
 
@@ -672,9 +700,14 @@ namespace Luckbound.App
         private void ApplyGuardianRoomAdvanceResult(RoomAdvanceCommitResult result, bool allowFreshRetry)
         {
             bool activated = result != null && result.Succeeded && !result.Pending && result.Activated;
-            if (activated) ContinueV6CheckpointAfterActivatedRoom();
+            if (activated && !TryContinueV6CheckpointForGuardian(result)) return;
+            ApplyGuardianRoomAdvanceState(result, allowFreshRetry);
+        }
+
+        private void ApplyGuardianRoomAdvanceState(RoomAdvanceCommitResult result, bool allowFreshRetry)
+        {
             _guardianRoomAdvancePending = result != null && result.Pending;
-            _guardianRoomAdvanceCompleted = activated;
+            _guardianRoomAdvanceCompleted = result != null && result.Succeeded && !result.Pending && result.Activated;
             _guardianRoomAdvanceFreshRetryAvailable = allowFreshRetry && result != null &&
                 !result.Succeeded && !result.Pending;
 
@@ -690,7 +723,102 @@ namespace Luckbound.App
                 _guardianRoomAdvanceMessage = "No se pudo avanzar desde el Guardián · " + result.Message;
         }
 
-        private void ContinueV6CheckpointAfterActivatedRoom()
+        private bool TryContinueV6CheckpointForC1(RoomAdvanceCommitResult result)
+        {
+            ExpeditionSessionReadinessRegistration registration = GetCurrentV6ReadinessRegistration();
+            try
+            {
+                if (registration == null) throw new InvalidOperationException("The V6 checkpoint registration is unavailable after C1 activation.");
+                registration.ContinueV6CheckpointAfterConfirmedActivation();
+                _c1CheckpointContinuationResult = null;
+                _v6CheckpointContinuationError = string.Empty;
+                return true;
+            }
+            catch (Exception exception)
+            {
+                _c1RoomAdvancePending = false;
+                _c1RoomAdvanceFreshRetryAvailable = false;
+                _c1RoomAdvanceCompleted = false;
+                _c1CheckpointContinuationResult = registration != null && registration.HasPendingV6CheckpointContinuation
+                    ? result
+                    : null;
+                _v6CheckpointContinuationError = exception.Message;
+                _c1RoomAdvanceMessage = _c1CheckpointContinuationResult != null
+                    ? "C1 quedó guardado · reintenta la continuidad del checkpoint · " + exception.Message
+                    : "C1 quedó guardado, pero no se pudo continuar el checkpoint · " + exception.Message;
+                return false;
+            }
+        }
+
+        private bool TryContinueV6CheckpointForGuardian(RoomAdvanceCommitResult result)
+        {
+            ExpeditionSessionReadinessRegistration registration = GetCurrentV6ReadinessRegistration();
+            try
+            {
+                if (registration == null) throw new InvalidOperationException("The V6 checkpoint registration is unavailable after Guardian activation.");
+                registration.ContinueV6CheckpointAfterConfirmedActivation();
+                _guardianCheckpointContinuationResult = null;
+                _v6CheckpointContinuationError = string.Empty;
+                return true;
+            }
+            catch (Exception exception)
+            {
+                _guardianRoomAdvancePending = false;
+                _guardianRoomAdvanceFreshRetryAvailable = false;
+                _guardianRoomAdvanceCompleted = false;
+                _guardianCheckpointContinuationResult = registration != null && registration.HasPendingV6CheckpointContinuation
+                    ? result
+                    : null;
+                _v6CheckpointContinuationError = exception.Message;
+                _guardianRoomAdvanceMessage = _guardianCheckpointContinuationResult != null
+                    ? "El Guardián quedó guardado · reintenta la continuidad del checkpoint · " + exception.Message
+                    : "El Guardián quedó guardado, pero no se pudo continuar el checkpoint · " + exception.Message;
+                return false;
+            }
+        }
+
+        internal bool RetainE1V6CheckpointContinuationResult(RoomAdvanceCommitResult result,
+            ApplicationBootstrapper application, ExpeditionGameplayComposition composition,
+            ExpeditionSessionReadinessRegistration registration)
+        {
+            if (result == null || !result.Persisted || result.Pending ||
+                !ReferenceEquals(application, _ownedApplication) || !ReferenceEquals(Composition, composition) ||
+                registration == null || !ReferenceEquals(registration, GetCurrentV6ReadinessRegistration()) ||
+                !ReferenceEquals(registration.Application, application) ||
+                !ReferenceEquals(registration.Owner, composition))
+                return false;
+
+            if (_e1CheckpointContinuationResult != null)
+                return ReferenceEquals(_e1CheckpointContinuationResult, result) &&
+                    ReferenceEquals(_e1CheckpointContinuationApplication, application) &&
+                    ReferenceEquals(_e1CheckpointContinuationComposition, composition) &&
+                    ReferenceEquals(_e1CheckpointContinuationRegistration, registration);
+
+            _e1CheckpointContinuationResult = result;
+            _e1CheckpointContinuationApplication = application;
+            _e1CheckpointContinuationComposition = composition;
+            _e1CheckpointContinuationRegistration = registration;
+            _v6CheckpointContinuationError = string.Empty;
+            return true;
+        }
+
+        internal void ClearE1V6CheckpointContinuationResult(RoomAdvanceCommitResult result,
+            ApplicationBootstrapper application, ExpeditionGameplayComposition composition,
+            ExpeditionSessionReadinessRegistration registration)
+        {
+            if (!ReferenceEquals(_e1CheckpointContinuationResult, result) ||
+                !ReferenceEquals(_e1CheckpointContinuationApplication, application) ||
+                !ReferenceEquals(_e1CheckpointContinuationComposition, composition) ||
+                !ReferenceEquals(_e1CheckpointContinuationRegistration, registration))
+                return;
+
+            _e1CheckpointContinuationResult = null;
+            _e1CheckpointContinuationApplication = null;
+            _e1CheckpointContinuationComposition = null;
+            _e1CheckpointContinuationRegistration = null;
+        }
+
+        private ExpeditionSessionReadinessRegistration GetCurrentV6ReadinessRegistration()
         {
             ExpeditionGameplayComposition composition = Composition;
             ExpeditionReadinessCompositionView readiness = composition == null
@@ -699,16 +827,96 @@ namespace Luckbound.App
             ExpeditionSessionReadinessRegistration registration = readiness == null
                 ? null
                 : readiness.ReadinessRegistration;
-            if (registration == null || !ReferenceEquals(readiness.Application, _ownedApplication))
-                throw new InvalidOperationException("The exact V6 checkpoint registration is unavailable after room activation.");
-            registration.ContinueV6CheckpointAfterConfirmedActivation();
+            return registration != null && ReferenceEquals(readiness.Application, _ownedApplication) &&
+                ReferenceEquals(readiness.Owner, composition) && ReferenceEquals(registration.Application, _ownedApplication) &&
+                ReferenceEquals(registration.Owner, composition)
+                ? registration
+                : null;
+        }
+
+        private bool TryGetPendingV6CheckpointContinuation(
+            out ExpeditionSessionReadinessRegistration registration)
+        {
+            registration = GetCurrentV6ReadinessRegistration();
+            return registration != null && registration.HasPendingV6CheckpointContinuation;
+        }
+
+        private void RetryPendingV6CheckpointContinuation(ExpeditionSessionReadinessRegistration registration)
+        {
+            if (_v6CheckpointContinuationRetryInFlight || registration == null ||
+                !registration.HasPendingV6CheckpointContinuation)
+                return;
+
+            bool hasTutorialResult = _tutorialAdvance != null &&
+                _tutorialAdvance.State != F10TutorialAdvanceState.Completed &&
+                _tutorialAdvance.CanConfirmRetainedV6CheckpointContinuation;
+            bool hasC1Result = _c1CheckpointContinuationResult != null;
+            bool hasE1Result = _e1CheckpointContinuationResult != null &&
+                ReferenceEquals(_e1CheckpointContinuationApplication, _ownedApplication) &&
+                ReferenceEquals(_e1CheckpointContinuationComposition, Composition) &&
+                ReferenceEquals(_e1CheckpointContinuationRegistration, registration);
+            bool hasGuardianResult = _guardianCheckpointContinuationResult != null;
+            if (!hasTutorialResult && !hasC1Result && !hasE1Result && !hasGuardianResult)
+            {
+                _v6CheckpointContinuationError = "No retained durable activated result is available for this exact continuation.";
+                _tutorialRetry.gameObject.SetActive(true);
+                _tutorialStatus.text = _v6CheckpointContinuationError;
+                return;
+            }
+
+            _v6CheckpointContinuationRetryInFlight = true;
+            _v6CheckpointContinuationError = string.Empty;
+            _tutorialRetry.gameObject.SetActive(false);
+            _tutorialStatus.text = "Reintentando solo la continuidad del checkpoint durable…";
+            try
+            {
+                registration.ContinueV6CheckpointAfterConfirmedActivation();
+                if (hasTutorialResult)
+                    _tutorialAdvance.ConfirmRetainedV6CheckpointContinuation();
+                if (_c1CheckpointContinuationResult != null)
+                {
+                    ApplyC1RoomAdvanceState(_c1CheckpointContinuationResult, allowFreshRetry: false);
+                    _c1CheckpointContinuationResult = null;
+                }
+                if (_e1CheckpointContinuationResult != null)
+                {
+                    _explorationAdvanceCompleted = _e1CheckpointContinuationResult.Succeeded &&
+                        !_e1CheckpointContinuationResult.Pending && _e1CheckpointContinuationResult.Activated;
+                    ClearE1V6CheckpointContinuationResult(_e1CheckpointContinuationResult,
+                        _e1CheckpointContinuationApplication, _e1CheckpointContinuationComposition,
+                        _e1CheckpointContinuationRegistration);
+                }
+                if (_guardianCheckpointContinuationResult != null)
+                {
+                    ApplyGuardianRoomAdvanceState(_guardianCheckpointContinuationResult, allowFreshRetry: false);
+                    _guardianCheckpointContinuationResult = null;
+                }
+                _v6CheckpointContinuationError = string.Empty;
+            }
+            catch (Exception exception)
+            {
+                _v6CheckpointContinuationError = exception.Message;
+            }
+            finally
+            {
+                _v6CheckpointContinuationRetryInFlight = false;
+                if (TryGetPendingV6CheckpointContinuation(out _))
+                {
+                    _tutorialRetry.gameObject.SetActive(true);
+                    _tutorialStatus.text = "Resultado durable confirmado · continuidad pendiente · " +
+                        (string.IsNullOrEmpty(_v6CheckpointContinuationError)
+                            ? "reintenta la continuidad del checkpoint"
+                            : _v6CheckpointContinuationError);
+                }
+            }
         }
 
         private void UpdateGuardianRoomAdvanceStatus()
         {
             if (_tutorialStatus == null || _tutorialRetry == null) return;
             _tutorialRetry.gameObject.SetActive(!_guardianRoomAdvanceInFlight &&
-                (_guardianRoomAdvancePending || _guardianRoomAdvanceFreshRetryAvailable));
+                (_guardianRoomAdvancePending || _guardianRoomAdvanceFreshRetryAvailable ||
+                 _guardianCheckpointContinuationResult != null));
             _tutorialStatus.text = GuardianRouteStatus(_guardianRoomAdvanceMessage);
         }
 

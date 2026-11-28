@@ -42,7 +42,7 @@
     {
       "destination": "Assets/Luckbound/Tests/PlayMode/F10V6ResumeAcceptanceTests.cs",
       "source": "Logs/F10V6LinuxAcceptance-20261121/candidate/Assets/Luckbound/Tests/PlayMode/F10V6ResumeAcceptanceTests.cs",
-      "sha256": "753621bd8a334676da93a425a4c90585f298a52288adab7c724c10ae8cb6825c",
+      "sha256": "54f9699ed0ff7cd4208b6cb94672bbf6a2aea06d354778a6d2f46fb229b0dbcd",
       "preimageSha256": "4e9d1fee461b9a5f0110808b751edf86763b4eaabf5f915ebb8fa614b767121c"
     },
     {
@@ -126,7 +126,7 @@
     {
       "destination": "Assets/Luckbound/Scripts/App/F10DiagnosticSceneRunner.cs",
       "source": "r13/00-F10DiagnosticSceneRunner.cs",
-      "sha256": "1c0150132ca238dde9442d9020002c679dffd632d6734805457d79ef858843b8",
+      "sha256": "9eb3f45fd60ccbdc68664792bb887592dd7070b2c6fa274ae06574ffa4a60d26",
       "preimageSha256": "50c25c6ce96c9c741de06ab34139077798f6cf3f52aeba1c8a44117f7f3be738"
     },
     {
@@ -138,19 +138,19 @@
     {
       "destination": "Assets/Luckbound/Scripts/App/ExpeditionSessionReadinessRegistration.cs",
       "source": "r23/00-ExpeditionSessionReadinessRegistration.cs",
-      "sha256": "2755094d8b74c8b88f0d1bfa47f6366c810b654880340171ceb60a08a7888b3e",
+      "sha256": "3ad74428589bbebb9ef83118f48a71553c7fe7cf21bfa36e6b0c32f92581c8e3",
       "preimageSha256": "0409a71bcacb1dcf035320816779abd97156fb1c045e159796f81654e3ca7289"
     },
     {
       "destination": "Assets/Luckbound/Scripts/App/F10TutorialAdvanceCoordinator.cs",
       "source": "r23/01-F10TutorialAdvanceCoordinator.cs",
-      "sha256": "a6948de33ee774cf499368c091d1935cb0dbbe3c3d28491db6a460d313847cfd",
+      "sha256": "a4223dddd31099b851f765b76eac2891a19658813b4d7689cb8e7f5b5b5ea7f0",
       "preimageSha256": "c536ef95e60e288526cd208b0c087ea17a6c7e453a2a640376a25d6deb2b77d7"
     },
     {
       "destination": "Assets/Luckbound/Scripts/App/F10ExplorationAdvanceCoordinator.cs",
       "source": "r23/02-F10ExplorationAdvanceCoordinator.cs",
-      "sha256": "ab657c39e6b3da7c6acb813a05ff814ce5eeb48e10dff59aec69146aa601f928",
+      "sha256": "a48b1ef37ed80be35dc1c3481dbbf8a5ec4adc571626e2e0d78ef1385ea856b1",
       "preimageSha256": "6ff5b92c4d30e834623620402f9abc0a1e09a51397fb21687beebbe8be21b984"
     },
     {

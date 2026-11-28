@@ -60,6 +60,17 @@ namespace Luckbound.App
         internal bool Activated => _activatedConfirmed;
         internal string TargetNodeId => _targetNodeId ?? string.Empty;
         internal ExpeditionEncounterAdvanceOutcome LastOutcome => _lastOutcome;
+        internal bool CanConfirmRetainedV6CheckpointContinuation => _v7Gateway == null &&
+            _persistedConfirmed && _activatedConfirmed && _lastOutcome != null &&
+            _lastOutcome.Persisted && !_lastOutcome.Pending && _lastOutcome.Activated;
+
+        internal bool ConfirmRetainedV6CheckpointContinuation()
+        {
+            if (!CanConfirmRetainedV6CheckpointContinuation) return false;
+            _state = F10TutorialAdvanceState.Completed;
+            _error = string.Empty;
+            return true;
+        }
 
         /// <summary>
         /// Attaches only to the owning isolated F10 run while its exact tutorial activation is ready.
@@ -569,6 +580,8 @@ namespace Luckbound.App
         private void Update()
         {
             if (_state == F10TutorialAdvanceState.Completed) return;
+            if (_v7Gateway == null && _registration != null &&
+                _registration.HasPendingV6CheckpointContinuation) return;
             TryReconcileSavedActivation();
         }
 

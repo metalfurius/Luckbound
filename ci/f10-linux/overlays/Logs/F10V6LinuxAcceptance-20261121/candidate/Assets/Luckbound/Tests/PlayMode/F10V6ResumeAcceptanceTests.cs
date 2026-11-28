@@ -15,6 +15,7 @@ using Luckbound.Core.Inventory;
 using Luckbound.Core.Saves;
 using Luckbound.Gameplay.Enemies;
 using Luckbound.Gameplay.Input;
+using Luckbound.Gameplay.Inventory;
 using Luckbound.Gameplay.Movement;
 using Luckbound.Gameplay.Rooms;
 using NUnit.Framework;
@@ -117,7 +118,7 @@ namespace Luckbound.Tests.PlayMode
                     InitialProfileRenown = initialProfileRenown
                 };
 
-                yield return CompleteTutorial(context);
+                yield return CompleteTutorialWithPausedCheckpointContinuation(context);
                 yield return ClearC1Physically(context, evidence);
 
                 AssertNode(context, E1Node, "Process A durable C1 checkpoint");
@@ -358,6 +359,274 @@ namespace Luckbound.Tests.PlayMode
             Assert.That(interactionRequested, Is.True,
                 "The player did not reach the physical tutorial interaction. " + tutorialState);
             yield return WaitForNode(context, C1Node, 60d, 3600);
+        }
+
+        private static IEnumerator CompleteTutorialWithPausedCheckpointContinuation(RouteContext context)
+        {
+            AssertNode(context, TutorialNode, "tutorial start before checkpoint-pause acceptance");
+            ExpeditionGameplayComposition composition = context.Runner.Composition;
+            ExpeditionReadinessCompositionView initialView = composition.CaptureReadinessCompositionView();
+            ExpeditionRoomTransitionController transitions = composition.RoomTransitions;
+            ExpeditionSessionReadinessRegistration registration = initialView.ReadinessRegistration;
+            ExpeditionPauseController pauseController = initialView.PauseController;
+            Assert.That(initialView.IsReady, Is.True);
+            Assert.That(registration, Is.Not.Null);
+            Assert.That(pauseController, Is.Not.Null);
+            Assert.That(pauseController.IsPaused, Is.False,
+                "The test must begin the real Tutorial-to-C1 commit without a preexisting pause.");
+
+            ExpeditionCheckpointBindingWitness sourceWitness = registration.CheckpointBinding;
+            ExpeditionRoomActivationRegistration sourceActivation = registration.CurrentActivation;
+            RoomLifetimeScope sourceScope = sourceWitness == null ? null : sourceWitness.Scope;
+            ExpeditionRunConfiguration sourceRun = sourceWitness == null ? null : sourceWitness.Run;
+            long sourceRevision = sourceWitness == null ? -1L : sourceWitness.Revision;
+            ActorId sourceActorId = sourceWitness == null ? default : sourceWitness.ActorId;
+            PlayerMotor2D sourcePlayerMotor = sourceWitness == null ? null : sourceWitness.PlayerMotor;
+            ItemCollector2D sourceItemCollector = sourceWitness == null ? null : sourceWitness.ItemCollector;
+            string sourceCheckpointJson = sourceWitness == null ? string.Empty : JsonUtility.ToJson(sourceWitness.Checkpoint);
+            Assert.That(sourceWitness, Is.Not.Null);
+            Assert.That(sourceActivation, Is.Not.Null);
+            Assert.That(sourceScope, Is.Not.Null);
+            Assert.That(sourcePlayerMotor, Is.Not.Null);
+            Assert.That(sourceItemCollector, Is.Not.Null);
+            Assert.That(sourceActivation.State, Is.EqualTo(ExpeditionRoomActivationState.Bound));
+            Assert.That(sourceWitness.RoomInstanceId.IsValid, Is.True);
+            Assert.That(sourceWitness.NodeId, Is.EqualTo(TutorialNode));
+            Assert.That(sourceActorId.IsValid, Is.True);
+            Assert.That(ReferenceEquals(sourceWitness.Activation, sourceActivation), Is.True);
+            Assert.That(ReferenceEquals(sourcePlayerMotor, context.Player), Is.True);
+            Assert.That(ReferenceEquals(sourceRun, context.App.ActiveRun), Is.True);
+            Assert.That(sourceRevision, Is.EqualTo(context.App.ActiveExpeditionRevision));
+
+            F10TutorialAdvanceCoordinator tutorial = composition.GetComponent<F10TutorialAdvanceCoordinator>();
+            Assert.That(tutorial, Is.Not.Null);
+            int c1ActivationEventCount = 0;
+            RoomLifetimeScope activatedC1Scope = null;
+            ExpeditionRoomActivationRegistration activatedC1Registration = null;
+            ExpeditionRunConfiguration activatedC1BoundRun = null;
+            bool pauseRequestedByRoomActivation = false;
+            Action<RoomLifetimeScope> pauseOnC1Activation = scope =>
+            {
+                if (ReferenceEquals(scope, null) || !ReferenceEquals(scope, transitions.ActiveScope) ||
+                    !string.Equals(transitions.CurrentNodeId, C1Node, StringComparison.Ordinal))
+                    return;
+
+                c1ActivationEventCount++;
+                if (c1ActivationEventCount != 1) return;
+                activatedC1Scope = scope;
+                ExpeditionReadinessCompositionView activatedView = composition.CaptureReadinessCompositionView();
+                activatedC1Registration = activatedView == null || activatedView.ReadinessRegistration == null
+                    ? null
+                    : activatedView.ReadinessRegistration.CurrentActivation;
+                activatedC1BoundRun = activatedC1Registration == null
+                    ? null
+                    : activatedC1Registration.BoundRun;
+                if (activatedView != null && activatedView.PauseController != null)
+                {
+                    activatedView.PauseController.SetPaused(true);
+                    pauseRequestedByRoomActivation = activatedView.PauseController.IsPaused;
+                }
+            };
+
+            transitions.RoomActivated += pauseOnC1Activation;
+            try
+            {
+                yield return CompleteTutorial(context);
+
+                bool hasRealPausedOutcome = false;
+                for (int frame = 0; frame < 30; frame++)
+                {
+                    ExpeditionEncounterAdvanceOutcome outcome = tutorial.LastOutcome;
+                    if (c1ActivationEventCount == 1 && pauseRequestedByRoomActivation &&
+                        outcome != null && outcome.Persisted && !outcome.Pending && outcome.Activated &&
+                        registration.HasPendingV6CheckpointContinuation)
+                    {
+                        hasRealPausedOutcome = true;
+                        break;
+                    }
+                    yield return null;
+                }
+
+                ExpeditionEncounterAdvanceOutcome tutorialOutcome = tutorial.LastOutcome;
+                Assert.That(c1ActivationEventCount, Is.EqualTo(1),
+                    "The actual Tutorial-to-C1 room activation event must request the pause exactly once.");
+                Assert.That(pauseRequestedByRoomActivation, Is.True,
+                    "The active pause controller did not accept the real pause request from RoomActivated.");
+                Assert.That(hasRealPausedOutcome, Is.True,
+                    "The real Tutorial result and captured pending continuation did not settle within 30 frames.");
+                Assert.That(tutorialOutcome, Is.Not.Null);
+                Assert.That(tutorialOutcome.Persisted && !tutorialOutcome.Pending && tutorialOutcome.Activated, Is.True,
+                    "Only the actual durable activated Tutorial outcome is accepted.");
+                Assert.That(pauseController.IsPaused, Is.True);
+
+                AssertPendingC1CheckpointContinuation(context, composition, transitions, registration, sourceWitness,
+                    sourceActivation, sourceScope, sourceRun, sourceRevision, sourceActorId, sourcePlayerMotor,
+                    sourceItemCollector, sourceCheckpointJson, activatedC1Scope,
+                    activatedC1Registration, activatedC1BoundRun);
+                for (int frame = 0; frame < 3; frame++) yield return null;
+                Assert.That(pauseController.IsPaused, Is.True);
+                AssertPendingC1CheckpointContinuation(context, composition, transitions, registration, sourceWitness,
+                    sourceActivation, sourceScope, sourceRun, sourceRevision, sourceActorId, sourcePlayerMotor,
+                    sourceItemCollector, sourceCheckpointJson, activatedC1Scope,
+                    activatedC1Registration, activatedC1BoundRun);
+
+                // This is the explicit resume action through the actual pause controller.
+                pauseController.SetPaused(false);
+                Assert.That(pauseController.IsPaused, Is.False);
+                for (int frame = 0; frame < 3; frame++) yield return null;
+                AssertPendingC1CheckpointContinuation(context, composition, transitions, registration, sourceWitness,
+                    sourceActivation, sourceScope, sourceRun, sourceRevision, sourceActorId, sourcePlayerMotor,
+                    sourceItemCollector, sourceCheckpointJson, activatedC1Scope,
+                    activatedC1Registration, activatedC1BoundRun);
+
+                UnityEngine.UI.Button retryButton = context.Runner
+                    .GetComponentsInChildren<UnityEngine.UI.Button>(true)
+                    .Single(button => button != null && string.Equals(
+                        button.gameObject.name, "Retry tutorial save", StringComparison.Ordinal));
+                Assert.That(retryButton, Is.Not.Null);
+                Assert.That(retryButton.gameObject.activeInHierarchy, Is.True,
+                    "The real continuation retry action must be visible and enabled by the runner's pending phase.");
+                Assert.That(retryButton.interactable && retryButton.IsInteractable(), Is.True);
+
+                CheckpointRetrySnapshot beforeRetry = CaptureCheckpointRetrySnapshot(context, composition);
+                retryButton.onClick.Invoke();
+                CheckpointRetrySnapshot afterRetry = CaptureCheckpointRetrySnapshot(context, composition);
+                AssertCheckpointRetryPreserved(beforeRetry, afterRetry);
+
+                Assert.That(registration.HasPendingV6CheckpointContinuation, Is.False);
+                ExpeditionCheckpointBindingWitness continuedWitness = registration.CheckpointBinding;
+                Assert.That(continuedWitness, Is.Not.Null);
+                Assert.That(ReferenceEquals(continuedWitness, sourceWitness), Is.False);
+                Assert.That(ReferenceEquals(registration.CurrentActivation, activatedC1Registration), Is.True);
+                Assert.That(ReferenceEquals(composition.RoomTransitions, transitions), Is.True);
+                Assert.That(continuedWitness.NodeId, Is.EqualTo(C1Node));
+                Assert.That(ReferenceEquals(continuedWitness.Run, context.App.ActiveRun), Is.True);
+                Assert.That(continuedWitness.Revision, Is.EqualTo(context.App.ActiveExpeditionRevision));
+                Assert.That(ReferenceEquals(continuedWitness.Scope, activatedC1Scope), Is.True);
+                Assert.That(ReferenceEquals(continuedWitness.PlayerMotor, sourcePlayerMotor), Is.True);
+                Assert.That(ReferenceEquals(continuedWitness.ItemCollector, sourceItemCollector), Is.True);
+                Assert.That(continuedWitness.RoomInstanceId, Is.EqualTo(activatedC1Registration.RoomInstanceId));
+                Assert.That(continuedWitness.ActorId, Is.EqualTo(sourceActorId));
+                Assert.That(JsonUtility.ToJson(continuedWitness.Checkpoint),
+                    Is.EqualTo(JsonUtility.ToJson(context.App.ActiveExpedition)));
+                Assert.That(ReferenceEquals(tutorial.LastOutcome, tutorialOutcome), Is.True);
+                Assert.That(tutorialOutcome.Persisted && !tutorialOutcome.Pending && tutorialOutcome.Activated, Is.True);
+                Assert.That(tutorial.State, Is.EqualTo(F10TutorialAdvanceState.Completed));
+                AssertNode(context, C1Node, "checkpoint continuation retry after real pause");
+            }
+            finally
+            {
+                transitions.RoomActivated -= pauseOnC1Activation;
+            }
+        }
+
+        private static void AssertPendingC1CheckpointContinuation(RouteContext context,
+            ExpeditionGameplayComposition composition, ExpeditionRoomTransitionController transitions,
+            ExpeditionSessionReadinessRegistration registration,
+            ExpeditionCheckpointBindingWitness sourceWitness, ExpeditionRoomActivationRegistration sourceActivation,
+            RoomLifetimeScope sourceScope, ExpeditionRunConfiguration sourceRun, long sourceRevision,
+            ActorId sourceActorId, PlayerMotor2D sourcePlayerMotor, ItemCollector2D sourceItemCollector,
+            string sourceCheckpointJson,
+            RoomLifetimeScope targetScope, ExpeditionRoomActivationRegistration targetActivation,
+            ExpeditionRunConfiguration targetBoundRun)
+        {
+            Assert.That(registration.HasPendingV6CheckpointContinuation, Is.True);
+            Assert.That(ReferenceEquals(registration.CheckpointBinding, sourceWitness), Is.True);
+            Assert.That(sourceWitness.Revision, Is.EqualTo(sourceRevision));
+            Assert.That(ReferenceEquals(sourceWitness.Run, sourceRun), Is.True);
+            Assert.That(ReferenceEquals(sourceWitness.Activation, sourceActivation), Is.True);
+            Assert.That(ReferenceEquals(sourceWitness.Scope, sourceScope), Is.True);
+            Assert.That(sourceWitness.ActorId, Is.EqualTo(sourceActorId));
+            Assert.That(ReferenceEquals(sourceWitness.PlayerMotor, sourcePlayerMotor), Is.True);
+            Assert.That(ReferenceEquals(sourceWitness.ItemCollector, sourceItemCollector), Is.True);
+            Assert.That(JsonUtility.ToJson(sourceWitness.Checkpoint), Is.EqualTo(sourceCheckpointJson));
+
+            ExpeditionConfirmedPublicationWitness confirmed = registration.ConfirmedPublication;
+            Assert.That(confirmed, Is.Not.Null);
+            Assert.That(confirmed.HasV6SourceLineage, Is.True);
+            Assert.That(ReferenceEquals(confirmed.SourceCheckpointWitness, sourceWitness), Is.True);
+            Assert.That(ReferenceEquals(confirmed.SourceRun, sourceRun), Is.True);
+            Assert.That(confirmed.PreparedAtRevision, Is.EqualTo(sourceRevision));
+            Assert.That(ReferenceEquals(confirmed.SourceActivation, sourceActivation), Is.True);
+            Assert.That(ReferenceEquals(confirmed.SourceScope, sourceScope), Is.True);
+            Assert.That(confirmed.SourceRoomInstanceId, Is.EqualTo(sourceWitness.RoomInstanceId));
+            Assert.That(confirmed.SourceNodeId, Is.EqualTo(sourceWitness.NodeId));
+
+            ExpeditionReadinessCompositionView view = composition.CaptureReadinessCompositionView();
+            ExpeditionSaveData activeCheckpoint = context.App.ActiveExpedition;
+            Assert.That(view.IsReady, Is.True);
+            Assert.That(ReferenceEquals(composition.RoomTransitions, transitions), Is.True);
+            Assert.That(ReferenceEquals(view.ReadinessRegistration, registration), Is.True);
+            Assert.That(ReferenceEquals(view.PlayerMotor, sourcePlayerMotor), Is.True);
+            Assert.That(ReferenceEquals(view.ItemCollector, sourceItemCollector), Is.True);
+            Assert.That(view.PlayerMotor.ActorId, Is.EqualTo(sourceActorId));
+            Assert.That(ReferenceEquals(registration.CurrentActivation, targetActivation), Is.True);
+            Assert.That(targetActivation, Is.Not.Null);
+            Assert.That(targetActivation.State, Is.EqualTo(ExpeditionRoomActivationState.Bound));
+            Assert.That(ReferenceEquals(targetActivation.Scope, targetScope), Is.True);
+            Assert.That(ReferenceEquals(composition.RoomTransitions.ActiveScope, targetScope), Is.True);
+            Assert.That(ReferenceEquals(targetActivation.BoundRun, targetBoundRun), Is.True);
+            Assert.That(ReferenceEquals(targetBoundRun, context.App.ActiveRun), Is.True);
+            Assert.That(targetActivation.NodeId, Is.EqualTo(C1Node));
+            Assert.That(confirmed.NodeId, Is.EqualTo(sourceWitness.NodeId));
+            Assert.That(confirmed.ConfirmedNodeId, Is.EqualTo(C1Node));
+            Assert.That(ReferenceEquals(confirmed.Scope, sourceScope), Is.True);
+            Assert.That(ReferenceEquals(confirmed.Run, context.App.ActiveRun), Is.True);
+            Assert.That(confirmed.Revision, Is.EqualTo(context.App.ActiveExpeditionRevision));
+            Assert.That(confirmed.ConfirmedRevision, Is.EqualTo(context.App.ActiveExpeditionRevision));
+            Assert.That(context.App.ActiveRoomInstanceId, Is.EqualTo(targetActivation.RoomInstanceId));
+            Assert.That(activeCheckpoint.currentNodeId, Is.EqualTo(C1Node));
+            Assert.That(JsonUtility.ToJson(confirmed.ConfirmedExpedition), Is.EqualTo(JsonUtility.ToJson(activeCheckpoint)));
+        }
+
+        private static CheckpointRetrySnapshot CaptureCheckpointRetrySnapshot(RouteContext context,
+            ExpeditionGameplayComposition composition)
+        {
+            ExpeditionReadinessCompositionView view = composition.CaptureReadinessCompositionView();
+            ExpeditionRunConfiguration run = context.App.ActiveRun;
+            ExpeditionSaveData checkpoint = context.App.ActiveExpedition;
+            ExpeditionInventory inventory = view.ItemCollector.Inventory;
+            ProfileSnapshot profile = ReadV6Profile(context, run.RunId.ToString());
+            return new CheckpointRetrySnapshot
+            {
+                Run = run,
+                Revision = context.App.ActiveExpeditionRevision,
+                CheckpointJson = JsonUtility.ToJson(checkpoint),
+                PlayerObject = composition.PlayerObject,
+                PlayerMotor = view.PlayerMotor,
+                ActorId = view.PlayerMotor.ActorId,
+                ItemCollector = view.ItemCollector,
+                Inventory = inventory,
+                InventorySnapshotJson = JsonUtility.ToJson(inventory.CreateSnapshot()),
+                CurrentHealth = view.PlayerMotor.CurrentHealth,
+                CurrentEnergy = view.PlayerMotor.CurrentEnergy,
+                HealthPotionCharges = view.PlayerMotor.HealthPotionCharges,
+                DodgeCooldownRemaining = view.PlayerMotor.DodgeCooldownRemaining,
+                SimulationTick = view.PlayerMotor.SimulationTick,
+                ProfilePath = profile.Path,
+                ProfileSha256 = profile.Sha256
+            };
+        }
+
+        private static void AssertCheckpointRetryPreserved(CheckpointRetrySnapshot before,
+            CheckpointRetrySnapshot after)
+        {
+            Assert.That(ReferenceEquals(after.Run, before.Run), Is.True);
+            Assert.That(after.Revision, Is.EqualTo(before.Revision));
+            Assert.That(after.CheckpointJson, Is.EqualTo(before.CheckpointJson));
+            Assert.That(ReferenceEquals(after.PlayerObject, before.PlayerObject), Is.True);
+            Assert.That(ReferenceEquals(after.PlayerMotor, before.PlayerMotor), Is.True);
+            Assert.That(after.ActorId, Is.EqualTo(before.ActorId));
+            Assert.That(ReferenceEquals(after.ItemCollector, before.ItemCollector), Is.True);
+            Assert.That(ReferenceEquals(after.Inventory, before.Inventory), Is.True);
+            Assert.That(after.InventorySnapshotJson, Is.EqualTo(before.InventorySnapshotJson));
+            Assert.That(after.CurrentHealth, Is.EqualTo(before.CurrentHealth));
+            Assert.That(after.CurrentEnergy, Is.EqualTo(before.CurrentEnergy));
+            Assert.That(after.HealthPotionCharges, Is.EqualTo(before.HealthPotionCharges));
+            Assert.That(after.DodgeCooldownRemaining, Is.EqualTo(before.DodgeCooldownRemaining));
+            Assert.That(after.SimulationTick, Is.EqualTo(before.SimulationTick));
+            Assert.That(PathEquals(after.ProfilePath, before.ProfilePath), Is.True);
+            Assert.That(after.ProfileSha256, Is.EqualTo(before.ProfileSha256));
         }
 
         private static IEnumerator ClearC1Physically(RouteContext context, C1Evidence evidence)
@@ -1920,6 +2189,26 @@ namespace Luckbound.Tests.PlayMode
             public string Json;
             public string Sha256;
             public ProfileSaveEnvelope Envelope;
+        }
+
+        private sealed class CheckpointRetrySnapshot
+        {
+            public ExpeditionRunConfiguration Run;
+            public long Revision;
+            public string CheckpointJson;
+            public GameObject PlayerObject;
+            public PlayerMotor2D PlayerMotor;
+            public ActorId ActorId;
+            public ItemCollector2D ItemCollector;
+            public ExpeditionInventory Inventory;
+            public string InventorySnapshotJson;
+            public int CurrentHealth;
+            public int CurrentEnergy;
+            public int HealthPotionCharges;
+            public float DodgeCooldownRemaining;
+            public long SimulationTick;
+            public string ProfilePath;
+            public string ProfileSha256;
         }
 
         private sealed class C1Evidence

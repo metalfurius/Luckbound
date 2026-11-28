@@ -356,6 +356,7 @@ namespace Luckbound.App
         private ExpeditionRunConfiguration _publishedRun;
         private ExpeditionSaveData _checkpointBindingState;
         private long _checkpointBindingRevision;
+        private PendingV6CheckpointContinuation _pendingV6CheckpointContinuation;
         private bool _checkpointBindAttempted;
         private bool _checkpointBinderReturned;
         private bool _checkpointBindingValidated;
@@ -435,6 +436,7 @@ namespace Luckbound.App
         internal ExpeditionCheckpointBindingWitness CheckpointBinding => _checkpointBinding;
         internal ExpeditionConfirmedPublicationWitness ConfirmedPublication => _confirmedPublication;
         internal ExpeditionRunConfiguration PublishedRun => _publishedRun;
+        internal bool HasPendingV6CheckpointContinuation => _pendingV6CheckpointContinuation != null;
         internal bool IsDisposed => _disposed;
         internal bool IsOwnerActive => !_disposed && _owner != null && _owner.isActiveAndEnabled;
         internal RunId RunId => _runId;
@@ -749,6 +751,7 @@ namespace Luckbound.App
 
         internal ExpeditionCheckpointBindingWitness ContinueV6CheckpointAfterConfirmedActivation()
         {
+            CapturePendingRoomChangeV6ContinuationBeforeOwnerCheck();
             EnsureLive();
 #if UNITY_EDITOR
             if (_v7InitializationBinding != null)
@@ -872,6 +875,9 @@ namespace Luckbound.App
                 !string.Equals(publishedCheckpoint.currentNodeId, activation.NodeId, StringComparison.Ordinal))
                 throw new InvalidOperationException("No exact V6 confirmed publication connects the captured source to this activated checkpoint.");
 
+            ValidatePendingRoomChangeV6Continuation(previous, publication, activation, scope, run,
+                authority.ActiveExpeditionRevision, checkpoint);
+
             ExpeditionSaveData priorCheckpointState = _checkpointBindingState;
             long priorCheckpointRevision = _checkpointBindingRevision;
             object creationToken = new object();
@@ -898,6 +904,7 @@ namespace Luckbound.App
                     throw new InvalidOperationException("The continued V6 witness did not retain the exact active checkpoint, run, activation and actor.");
 
                 _checkpointBinding = continued;
+                _pendingV6CheckpointContinuation = null;
                 return continued;
             }
             catch
@@ -911,6 +918,70 @@ namespace Luckbound.App
             {
                 _checkpointContinuationWitnessCreationToken = null;
             }
+        }
+
+        private void CapturePendingRoomChangeV6ContinuationBeforeOwnerCheck()
+        {
+            if (_pendingV6CheckpointContinuation != null || _disposed ||
+                !_checkpointBindAttempted || !_checkpointBinderReturned || !_checkpointBindingValidated ||
+                _checkpointBinding == null || _checkpointBindingState == null)
+                return;
+#if UNITY_EDITOR
+            if (_v7InitializationBinding != null) return;
+#endif
+            ExpeditionCheckpointBindingWitness previous = _checkpointBinding;
+            ExpeditionConfirmedPublicationWitness publication = _confirmedPublication;
+            ExpeditionRoomActivationRegistration targetActivation = _currentActivation;
+            if (previous == null || publication == null || targetActivation == null ||
+                !publication.HasV6SourceLineage || !ReferenceEquals(publication.SourceCheckpointWitness, previous) ||
+                !ReferenceEquals(publication.SourceRun, previous.Run) ||
+                publication.PreparedAtRevision != previous.Revision ||
+                !ReferenceEquals(publication.SourceActivation, previous.Activation) ||
+                !ReferenceEquals(publication.SourceActivationBoundRun, previous.ActivationBoundRun) ||
+                !ReferenceEquals(publication.SourceScope, previous.Scope) ||
+                publication.SourceRoomInstanceId != previous.RoomInstanceId ||
+                !string.Equals(publication.SourceNodeId, previous.NodeId, StringComparison.Ordinal) ||
+                previous.Revision != _checkpointBindingRevision ||
+                !ExpeditionStatesMatch(previous.Checkpoint, _checkpointBindingState))
+                return;
+
+            ExpeditionRunConfiguration targetRun = _application == null ? null : _application.ActiveRun;
+            ExpeditionSaveData targetCheckpoint = _application == null ? null : _application.ActiveExpedition;
+            long targetRevision = _application == null ? -1 : _application.ActiveExpeditionRevision;
+            RoomLifetimeScope targetScope = targetActivation.Scope;
+            if (targetRun == null || targetCheckpoint == null || !ReferenceEquals(publication.Run, targetRun) ||
+                !ReferenceEquals(targetRun, _publishedRun) || publication.Revision != targetRevision ||
+                !ExpeditionStatesMatch(publication.ConfirmedExpedition, targetCheckpoint) ||
+                !string.Equals(targetCheckpoint.currentNodeId, targetActivation.NodeId, StringComparison.Ordinal) ||
+                !string.Equals(targetRun.RunId.ToString(), _runId.ToString(), StringComparison.Ordinal) ||
+                targetRevision <= previous.Revision || targetActivation.State != ExpeditionRoomActivationState.Bound ||
+                targetActivation.RunId != _runId || ReferenceEquals(targetScope, null) ||
+                ReferenceEquals(targetActivation, previous.Activation) || ReferenceEquals(targetScope, previous.Scope) ||
+                !ReferenceEquals(targetActivation.BoundRun, targetRun) || targetActivation.Services == null ||
+                !ReferenceEquals(targetActivation.Services.Run, targetRun) ||
+                targetActivation.RoomInstanceId != _application.ActiveRoomInstanceId ||
+                targetActivation.RoomInstanceId != ExpeditionRoomIdentity.ForNode(_runId, targetActivation.NodeId))
+                return;
+
+            _pendingV6CheckpointContinuation = new PendingV6CheckpointContinuation(
+                previous, publication, targetActivation, targetScope, targetRun, targetRevision,
+                targetCheckpoint, targetActivation.NodeId, targetActivation.RoomInstanceId);
+        }
+
+        private void ValidatePendingRoomChangeV6Continuation(ExpeditionCheckpointBindingWitness previous,
+            ExpeditionConfirmedPublicationWitness publication, ExpeditionRoomActivationRegistration activation,
+            RoomLifetimeScope scope, ExpeditionRunConfiguration run, long revision, ExpeditionSaveData checkpoint)
+        {
+            PendingV6CheckpointContinuation pending = _pendingV6CheckpointContinuation;
+            if (pending == null) return;
+            if (!ReferenceEquals(pending.SourceCheckpointWitness, previous) ||
+                !ReferenceEquals(pending.ConfirmedPublication, publication) ||
+                !ReferenceEquals(pending.TargetActivation, activation) ||
+                !ReferenceEquals(pending.TargetScope, scope) || !ReferenceEquals(pending.TargetRun, run) ||
+                pending.TargetRevision != revision || pending.TargetRoomInstanceId != activation.RoomInstanceId ||
+                !string.Equals(pending.TargetNodeId, activation.NodeId, StringComparison.Ordinal) ||
+                !ExpeditionStatesMatch(pending.TargetCheckpoint, checkpoint))
+                throw new InvalidOperationException("The pending V6 room-change continuation no longer matches its exact durable activation tuple.");
         }
 
         internal ExpeditionReadinessPreparedPublication PrepareCommittedPublication(
@@ -1225,6 +1296,8 @@ namespace Luckbound.App
 #if UNITY_EDITOR
             if (_v7InitializationBinding != null) return default;
 #endif
+            if (_pendingV6CheckpointContinuation != null)
+                throw new InvalidOperationException("A pending durable room-change continuation must finish before another V6 publication can begin.");
             ExpeditionCheckpointBindingWitness source = _checkpointBinding;
             ExpeditionReadinessCompositionView view = CaptureOwnerView();
             ExpeditionReadinessAuthorityCapture authority = _application.CaptureEncounterReadinessAuthority(this);
@@ -1303,6 +1376,8 @@ namespace Luckbound.App
         internal void RecordConfirmedPublication(ExpeditionReadinessPreparedPublication publication,
             ExpeditionReadinessPublicationCheck check)
         {
+            if (_pendingV6CheckpointContinuation != null)
+                throw new InvalidOperationException("A pending durable room-change continuation cannot be replaced by another publication.");
             ConfirmedPublicationWitnessData data = GetConfirmedPublicationWitnessData(publication, check);
             _confirmedPublication = ExpeditionConfirmedPublicationWitness.CreateAfterConfirmedPublish(this, publication, check);
             _publishedRun = data.Run;
@@ -1404,6 +1479,7 @@ namespace Luckbound.App
         {
             if (_disposed) return;
             _disposed = true;
+            _pendingV6CheckpointContinuation = null;
             _checkpointBinding = null;
             _confirmedPublication = null;
             _checkpointBindingState = null;
@@ -1606,6 +1682,36 @@ namespace Luckbound.App
         private static bool IsDescendantOf(Transform candidate, Transform root)
         {
             return candidate != null && root != null && (candidate == root || candidate.IsChildOf(root));
+        }
+
+        private sealed class PendingV6CheckpointContinuation
+        {
+            internal PendingV6CheckpointContinuation(ExpeditionCheckpointBindingWitness sourceCheckpointWitness,
+                ExpeditionConfirmedPublicationWitness confirmedPublication,
+                ExpeditionRoomActivationRegistration targetActivation, RoomLifetimeScope targetScope,
+                ExpeditionRunConfiguration targetRun, long targetRevision, ExpeditionSaveData targetCheckpoint,
+                string targetNodeId, RoomInstanceId targetRoomInstanceId)
+            {
+                SourceCheckpointWitness = sourceCheckpointWitness;
+                ConfirmedPublication = confirmedPublication;
+                TargetActivation = targetActivation;
+                TargetScope = targetScope;
+                TargetRun = targetRun;
+                TargetRevision = targetRevision;
+                TargetCheckpoint = targetCheckpoint == null ? null : targetCheckpoint.Clone();
+                TargetNodeId = targetNodeId;
+                TargetRoomInstanceId = targetRoomInstanceId;
+            }
+
+            internal ExpeditionCheckpointBindingWitness SourceCheckpointWitness { get; }
+            internal ExpeditionConfirmedPublicationWitness ConfirmedPublication { get; }
+            internal ExpeditionRoomActivationRegistration TargetActivation { get; }
+            internal RoomLifetimeScope TargetScope { get; }
+            internal ExpeditionRunConfiguration TargetRun { get; }
+            internal long TargetRevision { get; }
+            internal ExpeditionSaveData TargetCheckpoint { get; }
+            internal string TargetNodeId { get; }
+            internal RoomInstanceId TargetRoomInstanceId { get; }
         }
 
         internal readonly struct CheckpointBindingWitnessData
