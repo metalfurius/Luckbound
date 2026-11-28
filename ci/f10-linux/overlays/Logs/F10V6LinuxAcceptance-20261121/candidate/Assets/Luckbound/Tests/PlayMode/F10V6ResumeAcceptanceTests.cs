@@ -376,6 +376,9 @@ namespace Luckbound.Tests.PlayMode
             long combatTick = -1;
             int stalledFrames = 0, stalledMotionFrames = 0;
             float previousX = context.Player.transform.position.x;
+            double observationStart = Time.realtimeSinceStartupAsDouble;
+            double nextObservation = observationStart;
+            int observationCount = 0;
             double deadline = Time.realtimeSinceStartupAsDouble + 600d;
 
             for (int frame = 0; frame < 72000 && Time.realtimeSinceStartupAsDouble < deadline &&
@@ -385,6 +388,21 @@ namespace Luckbound.Tests.PlayMode
                 if (CurrentNode(context) != C1Node) break;
                 RoomLifetimeScope scope = context.Runner.Composition.RoomTransitions.ActiveScope;
                 F10C1RuntimeCoordinator coordinator = scope == null ? null : scope.GetComponent<F10C1RuntimeCoordinator>();
+                bool reportObservation = observationCount < 16 && Time.realtimeSinceStartupAsDouble >= nextObservation;
+                if (reportObservation)
+                {
+                    observationCount++;
+                    nextObservation = Time.realtimeSinceStartupAsDouble + 8d;
+                    TestContext.WriteLine("C1 periodic: sample=" + observationCount + "; frame=" + frame +
+                        "; elapsed=" + (Time.realtimeSinceStartupAsDouble - observationStart) +
+                        "; tick=" + context.Player.SimulationTick + "; position=" + context.Player.transform.position.ToString("F3") +
+                        "; health=" + context.Player.CurrentHealth + "; grounded=" + context.Player.IsGrounded +
+                        "; commandMove=" + context.Player.LastConsumedCommand.MoveX +
+                        "; commandPressed=" + context.Player.LastConsumedCommand.Pressed +
+                        "; attackInputs=" + evidence.AttackInputs + "; keyboardEnabled=" + context.Keyboard.enabled +
+                        "; runnerError=" + context.Runner.LastError);
+                    TestContext.WriteLine(DescribeLastC1Confirmation(context, coordinator));
+                }
                 if (coordinator == null)
                 {
                     UnityEngine.UI.Text statusLabel = context.Runner == null ? null :
@@ -425,6 +443,17 @@ namespace Luckbound.Tests.PlayMode
 
                 Slime2D[] slimes = scope.GetComponentsInChildren<Slime2D>(true);
                 Huesoguardia2D[] bones = scope.GetComponentsInChildren<Huesoguardia2D>(true);
+                if (reportObservation)
+                {
+                    TestContext.WriteLine("C1 roster: slimes=" + string.Join(" | ", slimes.Where(enemy => enemy != null)
+                        .Select(enemy => enemy.ActorId + ":" + enemy.State + ":hp=" + enemy.CurrentHealth +
+                            ":pos=" + enemy.transform.position.ToString("F3") + ":active=" + enemy.gameObject.activeInHierarchy +
+                            ":impacts=" + (enemy.MeleeImpactCount + enemy.ProjectileImpactCount))) +
+                        "; bones=" + string.Join(" | ", bones.Where(enemy => enemy != null)
+                        .Select(enemy => enemy.ActorId + ":" + enemy.State + ":hp=" + enemy.CurrentHealth +
+                            ":pos=" + enemy.transform.position.ToString("F3") + ":active=" + enemy.gameObject.activeInHierarchy +
+                            ":impacts=" + (enemy.MeleeImpactCount + enemy.ProjectileImpactCount))));
+                }
                 foreach (Slime2D slime in slimes)
                 {
                     if (slime == null) continue;
