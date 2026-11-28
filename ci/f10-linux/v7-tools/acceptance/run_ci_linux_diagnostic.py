@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the frozen F10 V6 route or the separately pinned V7 export in one Linux Unity namespace.
+"""Run the frozen F10 V6 route or a separately pinned V7 route in one Linux Unity namespace.
 
 This wrapper expects a dedicated ephemeral Linux container which already has
 Unity 6000.6.10f1 licensed by the canonical GameCI activation step. It does
@@ -38,8 +38,18 @@ V7_OPENING_ROOT = "Logs/F10V7DiagnosticOpening-20261120"
 V7_OVERLAY_MANIFEST_COPY_PATH = V7_OPENING_ROOT + "/linux-v7-overlay-manifest.json"
 V7_PREFLIGHT_RECEIPT_PATH = V7_OPENING_ROOT + "/linux-v7-preflight.json"
 V7_EXPORT_RECEIPT_PATH = V7_OPENING_ROOT + "/linux-v7-export-receipt.json"
+V7_PROJECTILE_INPUT_ROOT = "Logs/F10V7ProjectileInput-20261128"
+V7_PROJECTILE_INPUT_MANIFEST_COPY_PATH = V7_PROJECTILE_INPUT_ROOT + "/linux-v7-projectile-input-overlay-manifest.json"
+V7_PROJECTILE_INPUT_RECEIPT_PATH = V7_PROJECTILE_INPUT_ROOT + "/linux-v7-projectile-input-receipt.json"
+V7_PROJECTILE_INPUT_GENERATOR_SOURCE_PATH = "Assets/Luckbound/Editor/F10TechnicalProjectileInputGenerator.cs"
+V7_PROJECTILE_INPUT_GENERATOR_META_PATH = V7_PROJECTILE_INPUT_GENERATOR_SOURCE_PATH + ".meta"
+V7_PROJECTILE_INPUT_OUTPUTS = (
+    "Assets/Luckbound/Prefabs/CombatArena/F10TechnicalProjectile.prefab",
+    "Assets/Luckbound/Prefabs/CombatArena/F10TechnicalProjectile.prefab.meta",
+)
 V7_BUNDLE_ROOT = "Logs/F10V7PhysicalExport-20261116/candidate/revisions"
 V7_EXPORT_METHOD = "Luckbound.Editor.F10TechnicalPhysicalDescriptorExporter.ExecuteV7LinuxDiagnosticExport"
+V7_PROJECTILE_INPUT_METHOD = "Luckbound.Editor.F10TechnicalProjectileInputGenerator.GenerateCreateOnly"
 V7_READONLY_MOUNT_ROOT = Path("/luckbound")
 V7_MANIFEST_SHA_ENV = "LUCKBOUND_F10_V7_LINUX_MANIFEST_SHA256"
 V7_PREFLIGHT_SCHEMA = "luckbound.f10.v7.linux-preflight.v1"
@@ -47,6 +57,8 @@ V7_EXPORT_RECEIPT_SCHEMA = "luckbound.f10.v7.linux-export-receipt.v1"
 V7_OVERLAY_SCHEMA = "luckbound.f10.v7.linux-overlay.v1"
 V7_BUNDLE_SCHEMA = "luckbound.f10.v7.physical-bundle.v1"
 V7_ROUTE = "v7-export"
+V7_PROJECTILE_INPUT_ROUTE = "v7-projectile-input"
+V7_ROUTES = frozenset((V7_ROUTE, V7_PROJECTILE_INPUT_ROUTE))
 V7_MATERIALIZED_ASSETS = (
     "Assets/Luckbound/Editor/Diagnostic/F10/F10TutorialDiagnostic.prefab",
     "Assets/Luckbound/Editor/Diagnostic/F10/F10PatioCombatC1Diagnostic.prefab",
@@ -508,6 +520,95 @@ def expected_v7_output_paths() -> set[str]:
         set(V7_GENERATED_DIRECTORY_METAS)
 
 
+def expected_v7_projectile_input_paths() -> set[str]:
+    return set(V7_PROJECTILE_INPUT_OUTPUTS)
+
+
+def verify_v7_projectile_input_outputs_absent(project_root: Path) -> None:
+    for relative in V7_PROJECTILE_INPUT_OUTPUTS:
+        target = path_below(project_root, relative)
+        if target.exists() or target.is_symlink():
+            fail(f"A V7 projectile-input output destination was occupied before Unity; preserving it: {relative}")
+
+
+def prepare_v7_projectile_input_evidence_root(project_root: Path) -> Path:
+    """Create the Logs parents and route root without following or replacing foreign entries."""
+    logs_entry = project_root / "Logs"
+    if logs_entry.exists() or logs_entry.is_symlink():
+        require_plain_directory(logs_entry)
+    else:
+        logs_entry.mkdir(mode=0o700, exist_ok=False)
+        require_plain_directory(logs_entry)
+    evidence_root = logs_entry / "F10V7ProjectileInput-20261128"
+    if evidence_root.exists() or evidence_root.is_symlink():
+        fail("A prior V7 projectile-input evidence directory exists in the new project; preserving it.")
+    evidence_root.mkdir(mode=0o700, exist_ok=False)
+    require_plain_directory(evidence_root)
+    return evidence_root
+
+
+def verify_v7_projectile_input_overlay_destinations(manifest: dict[str, object]) -> None:
+    output_paths = expected_v7_projectile_input_paths()
+    for row in manifest["overlays"]:
+        destination = safe_relative(row.get("destination"))
+        if destination in output_paths:
+            fail(f"A frozen V7 input overlay claims a projectile-input output destination: {destination}")
+    destinations = {safe_relative(row.get("destination")) for row in manifest["overlays"]}
+    required = {V7_PROJECTILE_INPUT_GENERATOR_SOURCE_PATH, V7_PROJECTILE_INPUT_GENERATOR_META_PATH}
+    if not required.issubset(destinations):
+        fail("The frozen V7 projectile-input overlay must include the Editor generator source and its .meta.")
+
+
+def verify_v7_projectile_input_inventory_delta(before: list[dict[str, object]],
+                                               after: list[dict[str, object]],
+                                               source_artifacts: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Require exactly the two prefab files and preserve every measured input row."""
+    before_by_path = {str(row["path"]): row for row in before}
+    after_by_path = {str(row["path"]): row for row in after}
+    if len(before_by_path) != len(before) or len(after_by_path) != len(after):
+        fail("The V7 projectile-input inventory contains a duplicate path.")
+    expected_outputs = expected_v7_projectile_input_paths()
+    if expected_outputs.intersection(before_by_path):
+        fail("A V7 projectile-input destination was present in the measured input baseline.")
+    if expected_v7_output_paths().intersection(before_by_path):
+        fail("A normal V7 generated output was present in the projectile-input baseline.")
+    added = set(after_by_path) - set(before_by_path)
+    removed = set(before_by_path) - set(after_by_path)
+    if added != expected_outputs or removed:
+        fail(f"The V7 projectile-input delta is not exactly the prefab and its .meta; added={sorted(added)} removed={sorted(removed)}.")
+    for relative, previous in before_by_path.items():
+        if after_by_path.get(relative) != previous:
+            fail(f"Unity projectile-input materialization changed a frozen input's bytes or physical identity: {relative}")
+
+    baseline_ids = {
+        (int(row["deviceMajor"]), int(row["deviceMinor"]), int(row["inode"]))
+        for row in before
+    }
+    source_ids = {
+        (int(row["deviceMajor"]), int(row["deviceMinor"]), int(row["inode"]))
+        for row in source_artifacts
+    }
+    output_ids: set[tuple[int, int, int]] = set()
+    output_rows = [after_by_path[path] for path in sorted(expected_outputs)]
+    for row in output_rows:
+        identity = (int(row["deviceMajor"]), int(row["deviceMinor"]), int(row["inode"]))
+        if type(row.get("linkCount")) is not int or row["linkCount"] != 1:
+            fail(f"A V7 projectile-input output must be a unique plain file with link count one: {row['path']}")
+        if type(row.get("length")) is not int or row["length"] < 0 or \
+                not isinstance(row.get("sha256"), str) or not SHA256_RE.fullmatch(str(row["sha256"])):
+            fail(f"A V7 projectile-input output has invalid measured bytes: {row['path']}")
+        if identity in baseline_ids or identity in source_ids or identity in output_ids:
+            fail(f"A V7 projectile-input output reused a baseline/source identity: {row['path']}")
+        output_ids.add(identity)
+    return output_rows
+
+
+def verify_v7_projectile_input_manifest_unchanged(path: Path, expected_sha256: str) -> None:
+    info = require_plain_file(path)
+    if info.st_nlink != 1 or sha256_file(path) != expected_sha256:
+        fail("The frozen V7 projectile-input manifest changed during Unity materialization.")
+
+
 def verify_v7_overlay_snapshot(source_rows: list[dict[str, object]], manifest: dict[str, object],
                                overlay_root: Path, project_root: Path,
                                actual_rows: list[dict[str, object]]) -> None:
@@ -567,6 +668,25 @@ def verify_v7_outputs_absent(project_root: Path) -> None:
             fail(f"A V7 generated asset/meta destination was occupied before Unity; preserving it: {relative}")
 
 
+def validate_route_manifest_arguments(route: str, linux_manifest: Path | None,
+                                     v7_linux_manifest: Path | None,
+                                     v7_linux_manifest_sha256: str | None) -> None:
+    if route == "v6":
+        if v7_linux_manifest is not None or v7_linux_manifest_sha256 is not None:
+            fail("V7 manifest arguments require an explicit V7 route selection.")
+        if linux_manifest is None:
+            fail("The preserved V6 route requires --linux-manifest.")
+    elif route in V7_ROUTES:
+        if linux_manifest is not None:
+            fail(f"The explicit {route} route does not accept the V6 --linux-manifest input.")
+        if v7_linux_manifest is None:
+            fail(f"The explicit {route} route requires --v7-linux-manifest.")
+        if not isinstance(v7_linux_manifest_sha256, str) or not SHA256_RE.fullmatch(v7_linux_manifest_sha256):
+            fail(f"The explicit {route} route requires Root's exact lowercase --v7-linux-manifest-sha256.")
+    else:
+        fail("The diagnostic route must be explicitly selected as v6, v7-export or v7-projectile-input.")
+
+
 def verify_environment(args: argparse.Namespace) -> tuple[Path, Path, Path, Path, Path]:
     global _license_private_directory
     if not sys.platform.startswith("linux") or os.name != "posix":
@@ -585,22 +705,9 @@ def verify_environment(args: argparse.Namespace) -> tuple[Path, Path, Path, Path
     results_root = canonical(args.results_root)
     source_zip = canonical(args.source_zip)
     source_inventory = canonical(args.source_inventory)
-    if args.route == "v6":
-        if args.v7_linux_manifest is not None or args.v7_linux_manifest_sha256 is not None:
-            fail("V7 manifest arguments require the explicit --route=v7-export selection.")
-        if args.linux_manifest is None:
-            fail("The preserved V6 route requires --linux-manifest.")
-        manifest = canonical(args.linux_manifest)
-    elif args.route == V7_ROUTE:
-        if args.linux_manifest is not None:
-            fail("The explicit V7 route does not accept the V6 --linux-manifest input.")
-        if args.v7_linux_manifest is None:
-            fail("The explicit V7 route requires --v7-linux-manifest.")
-        if not isinstance(args.v7_linux_manifest_sha256, str) or not SHA256_RE.fullmatch(args.v7_linux_manifest_sha256):
-            fail("The explicit V7 route requires Root's exact lowercase --v7-linux-manifest-sha256.")
-        manifest = canonical(args.v7_linux_manifest)
-    else:
-        fail("The diagnostic route must be explicitly selected as v6 or v7-export.")
+    validate_route_manifest_arguments(args.route, args.linux_manifest, args.v7_linux_manifest,
+                                      args.v7_linux_manifest_sha256)
+    manifest = canonical(args.linux_manifest if args.route == "v6" else args.v7_linux_manifest)
     overlay_root = canonical(args.overlay_root)
     unity = canonical(args.unity_editor)
     if workspace != canonical(Path(os.environ.get("GITHUB_WORKSPACE", ""))):
@@ -622,7 +729,7 @@ def verify_environment(args: argparse.Namespace) -> tuple[Path, Path, Path, Path
     require_plain_file(source_inventory)
     require_plain_file(manifest)
     require_plain_directory(overlay_root)
-    if args.route == V7_ROUTE:
+    if args.route in V7_ROUTES:
         if any(not is_within(path, V7_READONLY_MOUNT_ROOT) for path in
                (source_zip, source_inventory, manifest, overlay_root)):
             fail("V7 source ZIP, inventory, manifest, and overlay bytes must stay under the fixed read-only mount.")
@@ -1170,9 +1277,9 @@ def run_unity(unity: Path, project_root: Path, command: list[str], stdout_path: 
     env = os.environ.copy()
     env["LUCKBOUND_F10_LINUX_PROJECT_ROOT"] = str(project_root)
     env["LUCKBOUND_F10_LINUX_ROUTE"] = route
-    if route == V7_ROUTE:
+    if route in V7_ROUTES:
         if not isinstance(v7_manifest_sha256, str) or not SHA256_RE.fullmatch(v7_manifest_sha256):
-            fail("The Unity V7 export process requires the exact frozen overlay-manifest SHA-256.")
+            fail("The Unity V7 process requires the exact frozen overlay-manifest SHA-256.")
         env[V7_MANIFEST_SHA_ENV] = v7_manifest_sha256
     if os.environ.get("UNITY_EDITOR_PATH"):
         env["UNITY_EDITOR_PATH"] = str(unity)
@@ -1298,8 +1405,13 @@ def preserve_available_evidence() -> list[str]:
             errors.append(f"{destination_relative}: {exc}")
 
     route = str(context.get("route", "v6"))
-    copy_bytes(manifest_path, "inputs/v7-linux-overlay-manifest.json" if route == V7_ROUTE else
-               "inputs/linux-overlay-manifest.json")
+    if route == V7_ROUTE:
+        manifest_evidence_path = "inputs/v7-linux-overlay-manifest.json"
+    elif route == V7_PROJECTILE_INPUT_ROUTE:
+        manifest_evidence_path = "inputs/v7-projectile-input-overlay-manifest.json"
+    else:
+        manifest_evidence_path = "inputs/linux-overlay-manifest.json"
+    copy_bytes(manifest_path, manifest_evidence_path)
     copy_bytes(source_inventory, "inputs/source-inventory.json")
     copy_bytes(state_path, "inputs/wrapper-state.json")
     if route == V7_ROUTE:
@@ -1323,6 +1435,10 @@ def preserve_available_evidence() -> list[str]:
                         copy_bytes(full, f"project/{relative}")
         except Exception as exc:
             errors.append(f"V7 bundle preservation: {exc}")
+    elif route == V7_PROJECTILE_INPUT_ROUTE:
+        for relative in (V7_PROJECTILE_INPUT_MANIFEST_COPY_PATH, V7_PROJECTILE_INPUT_RECEIPT_PATH,
+                         *V7_PROJECTILE_INPUT_OUTPUTS):
+            copy_bytes(path_below(project_root, relative), f"project/{relative}")
     else:
         for relative in (
             OVERLAY_MANIFEST_COPY_PATH,
@@ -1390,11 +1506,16 @@ def preserve_available_evidence() -> list[str]:
         except Exception as exc:
             errors.append(f"observed inventory: {exc}")
 
-    log_groups = (("v7-export", (".unity.log", ".stdout.log")),) if route == V7_ROUTE else (
+    if route == V7_ROUTE:
+        log_groups = (("v7-export", (".unity.log", ".stdout.log")),)
+    elif route == V7_PROJECTILE_INPUT_ROUTE:
+        log_groups = (("v7-projectile-input", (".unity.log", ".stdout.log")),)
+    else:
+        log_groups = (
         ("materialization", (".unity.log", ".stdout.log")),
         ("process-a", (".xml", ".unity.log", ".stdout.log")),
         ("process-b", (".xml", ".unity.log", ".stdout.log")),
-    )
+        )
     for name, suffixes in log_groups:
         for suffix in suffixes:
             path = unity_logs_root / (name + suffix)
@@ -1421,6 +1542,162 @@ def preserve_available_evidence() -> list[str]:
     return errors
 
 
+def run_v7_projectile_input(args: argparse.Namespace, *, workspace: Path, temp_root: Path,
+                            project_root: Path, state_path: Path, results_root: Path,
+                            unity_logs_root: Path, source_zip: Path, source_inventory: Path,
+                            manifest_path: Path, overlay_root: Path, unity: Path,
+                            manifest: dict[str, object], manifest_sha: str,
+                            manifest_identity: dict[str, object], manifest_copy: Path,
+                            source_rows: list[dict[str, object]], source_snapshot_sha: str,
+                            source_zip_identity: dict[str, object],
+                            source_inventory_identity: dict[str, object],
+                            overlay_source_artifacts: list[tuple[Path, dict[str, object]]],
+                            input_inventory: list[dict[str, object]]) -> None:
+    global _run_outcome
+    input_by_path = {str(row["path"]): row for row in input_inventory}
+    generator_row = input_by_path.get(V7_PROJECTILE_INPUT_GENERATOR_SOURCE_PATH)
+    generator_meta_row = input_by_path.get(V7_PROJECTILE_INPUT_GENERATOR_META_PATH)
+    if generator_row is None or generator_meta_row is None:
+        fail("The V7 projectile-input baseline must contain the frozen generator source and its .meta.")
+    overlay_destinations = {
+        safe_relative(row.get("destination")): row for row in manifest["overlays"]
+    }
+    for path, measured in ((V7_PROJECTILE_INPUT_GENERATOR_SOURCE_PATH, generator_row),
+                           (V7_PROJECTILE_INPUT_GENERATOR_META_PATH, generator_meta_row)):
+        overlay_row = overlay_destinations.get(path)
+        if overlay_row is None or overlay_row.get("sha256") != measured["sha256"]:
+            fail(f"The frozen generator input differs from its measured V7 overlay row: {path}")
+
+    source_artifacts = [source_zip_identity, source_inventory_identity, manifest_identity]
+    source_artifacts.extend(identity for _path, identity in overlay_source_artifacts)
+    generator_source_sha = str(generator_row["sha256"])
+    generator_meta_sha = str(generator_meta_row["sha256"])
+    snapshot_sha = hash_inventory_content(content_rows_from_physical(input_inventory))
+    physical_sha = hash_copy_inventory(input_inventory)
+    verify_v7_outputs_absent(project_root)
+    verify_v7_projectile_input_outputs_absent(project_root)
+
+    context_names = ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_WORKFLOW_REF")
+    context = {name: os.environ.get(name, "") for name in context_names}
+    if any(not value for value in context.values()):
+        fail("GitHub repository/run/attempt/workflow-ref metadata is incomplete for V7 projectile-input correlation.")
+    workflow_name = os.environ.get("GITHUB_WORKFLOW", "")
+    job_name = os.environ.get("GITHUB_JOB", "")
+    if workflow_name != WORKFLOW_NAME or job_name != JOB_NAME:
+        fail("V7 projectile-input context must correlate with the fixed Linux workflow/job used by the Unity helper.")
+
+    save_state(state_path, {
+        "schema": "ci-linux-diagnostic-wrapper-state",
+        "schemaVersion": 1,
+        "route": V7_PROJECTILE_INPUT_ROUTE,
+        "projectRoot": str(project_root),
+        "sourceZipPath": str(source_zip),
+        "sourceInventoryPath": str(source_inventory),
+        "linuxManifestPath": str(manifest_path),
+        "linuxManifestSha256": manifest_sha,
+        "sourceZipSha256": SOURCE_ZIP_SHA256,
+        "sourceInventorySha256": SOURCE_INVENTORY_SHA256,
+        "sourceZipPhysicalIdentity": source_zip_identity,
+        "sourceInventoryPhysicalIdentity": source_inventory_identity,
+        "manifestPhysicalIdentity": manifest_identity,
+        "sourceSnapshotSha256": source_snapshot_sha,
+        "inputContentInventorySha256": snapshot_sha,
+        "inputPhysicalInventorySha256": physical_sha,
+        "generatorSourcePath": V7_PROJECTILE_INPUT_GENERATOR_SOURCE_PATH,
+        "generatorSourceSha256": generator_source_sha,
+        "generatorSourceMetaPath": V7_PROJECTILE_INPUT_GENERATOR_META_PATH,
+        "generatorSourceMetaSha256": generator_meta_sha,
+        "inputInventory": input_inventory,
+    })
+
+    project_version = path_below(project_root, "ProjectSettings/ProjectVersion.txt").read_text(encoding="utf-8")
+    if f"m_EditorVersion: {UNITY_VERSION}" not in project_version:
+        fail("The frozen V7 projectile-input project ProjectVersion.txt does not select Unity 6000.6.10f1.")
+    input_log = unity_logs_root / "v7-projectile-input.unity.log"
+    input_stdout = unity_logs_root / "v7-projectile-input.stdout.log"
+    command = [str(unity), "-batchmode", "-nographics", "-projectPath", str(project_root),
+               "-executeMethod", V7_PROJECTILE_INPUT_METHOD, "-logFile", str(input_log), "-quit"]
+    input_exit = run_unity(unity, project_root, command, input_stdout, input_log,
+                           args.materialization_timeout, route=V7_PROJECTILE_INPUT_ROUTE,
+                           v7_manifest_sha256=manifest_sha)
+    if input_exit != 0:
+        fail(f"Unity V7 projectile-input materialization exited {input_exit}; no export/opening step was authorized.")
+
+    verify_artifact_unchanged(source_zip, source_zip_identity)
+    verify_artifact_unchanged(source_inventory, source_inventory_identity)
+    verify_artifact_unchanged(manifest_path, manifest_identity)
+    verify_v7_projectile_input_manifest_unchanged(manifest_copy, manifest_sha)
+    rechecked_manifest, rechecked_manifest_sha = read_v7_linux_manifest(manifest_path, overlay_root, manifest_sha)
+    if rechecked_manifest_sha != manifest_sha or rechecked_manifest != manifest:
+        fail("A V7 projectile-input manifest changed during Unity materialization.")
+    for overlay_source, expected_identity in overlay_source_artifacts:
+        verify_artifact_unchanged(overlay_source, expected_identity)
+    verify_v7_overlay_snapshot(source_rows, manifest, overlay_root, project_root, input_inventory)
+
+    final_inventory = capture_inventory(project_root)
+    output_rows = verify_v7_projectile_input_inventory_delta(input_inventory, final_inventory, source_artifacts)
+    meta_path = path_below(project_root, V7_PROJECTILE_INPUT_OUTPUTS[1])
+    try:
+        prefab_guids = re.findall(r"^guid: ([0-9a-f]{32})\s*$", meta_path.read_text(encoding="utf-8"), re.MULTILINE)
+    except (OSError, UnicodeError) as exc:
+        fail(f"The generated projectile prefab .meta cannot be read: {exc}")
+    if len(prefab_guids) != 1:
+        fail("The generated projectile prefab .meta must contain exactly one measured nonempty GUID.")
+    prefab_guid = prefab_guids[0]
+    context_fields = {
+        "workflowName": workflow_name,
+        "jobName": job_name,
+        "repository": context["GITHUB_REPOSITORY"],
+        "runId": context["GITHUB_RUN_ID"],
+        "runAttempt": context["GITHUB_RUN_ATTEMPT"],
+        "workflowRef": context["GITHUB_WORKFLOW_REF"],
+    }
+    receipt = {
+        "schema": "luckbound.f10.v7.projectile-input-receipt.v1",
+        "schemaVersion": 1,
+        "route": V7_PROJECTILE_INPUT_ROUTE,
+        "status": "materialized-candidate",
+        "projectRoot": str(project_root),
+        "unityVersion": UNITY_VERSION,
+        "sourceZipPath": BASE_SNAPSHOT_PATH,
+        "sourceZipSha256": SOURCE_ZIP_SHA256,
+        "sourceInventoryPath": SOURCE_INVENTORY_PATH,
+        "sourceInventorySha256": SOURCE_INVENTORY_SHA256,
+        "sourceSnapshotSha256": source_snapshot_sha,
+        "overlayManifestPath": V7_PROJECTILE_INPUT_MANIFEST_COPY_PATH,
+        "overlayManifestSha256": manifest_sha,
+        "generatorMethod": V7_PROJECTILE_INPUT_METHOD,
+        "generatorSourcePath": V7_PROJECTILE_INPUT_GENERATOR_SOURCE_PATH,
+        "generatorSourceSha256": generator_source_sha,
+        "generatorSourceMetaPath": V7_PROJECTILE_INPUT_GENERATOR_META_PATH,
+        "generatorSourceMetaSha256": generator_meta_sha,
+        "inputContentInventorySha256": snapshot_sha,
+        "inputPhysicalInventorySha256": physical_sha,
+        "finalContentInventorySha256": hash_inventory_content(content_rows_from_physical(final_inventory)),
+        "finalPhysicalInventorySha256": hash_copy_inventory(final_inventory),
+        "inputInventory": input_inventory,
+        "finalInventory": final_inventory,
+        "outputFiles": output_rows,
+        "prefabGuid": prefab_guid,
+        "runnerTempRoot": str(temp_root),
+        "sourceCheckoutRoot": str(workspace),
+        **context_fields,
+    }
+    receipt_path = path_below(project_root, V7_PROJECTILE_INPUT_RECEIPT_PATH)
+    if capture_inventory(project_root) != final_inventory:
+        fail("The protected inventory changed before the V7 projectile-input receipt was written.")
+    verify_artifact_unchanged(source_zip, source_zip_identity)
+    verify_artifact_unchanged(source_inventory, source_inventory_identity)
+    verify_artifact_unchanged(manifest_path, manifest_identity)
+    for overlay_source, expected_identity in overlay_source_artifacts:
+        verify_artifact_unchanged(overlay_source, expected_identity)
+    write_create_only(receipt_path, (json.dumps(receipt, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), 0o444)
+    _run_outcome = "passed"
+    print("F10 V7 projectile-input materialization completed: exactly one prefab and its .meta were captured.")
+    print(f"Projectile prefab GUID: {prefab_guid}")
+    print("Status: materialized-candidate; no export or opening approval is implied.")
+
+
 def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, project_root: Path,
                   state_path: Path, results_root: Path) -> None:
     global _preservation_context, _run_outcome
@@ -1431,7 +1708,9 @@ def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, pr
     unity = canonical(args.unity_editor)
     manifest_sha_expected = args.v7_linux_manifest_sha256
     if project_root != Path("/tmp/luckbound-run/project"):
-        fail("The V7 exporter requires the exact fixed /tmp/luckbound-run/project path.")
+        if args.route == V7_ROUTE:
+            fail("The V7 exporter requires the exact fixed /tmp/luckbound-run/project path.")
+        fail("The V7 projectile-input route requires the exact fixed /tmp/luckbound-run/project path.")
     if project_root.exists() or project_root.is_symlink():
         fail(f"The temporary V7 Unity project destination already exists; it will not be reused: {project_root}")
     reject_symlink_chain(project_root, allow_missing_leaf=True)
@@ -1446,7 +1725,7 @@ def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, pr
     unity_logs_root.mkdir()
     require_plain_directory(unity_logs_root)
     _preservation_context = {
-        "route": V7_ROUTE,
+        "route": args.route,
         "projectRoot": str(project_root),
         "sourceZip": str(source_zip),
         "sourceInventory": str(source_inventory),
@@ -1464,6 +1743,14 @@ def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, pr
     source_rows, source_snapshot_sha = source_rows_from_manifest(source_inventory)
     verify_source_zip(source_zip, source_rows)
     manifest, manifest_sha = read_v7_linux_manifest(manifest_path, overlay_root, manifest_sha_expected)
+    manifest_identity: dict[str, object] | None = None
+    overlay_source_artifacts: list[tuple[Path, dict[str, object]]] = []
+    if args.route == V7_PROJECTILE_INPUT_ROUTE:
+        verify_v7_projectile_input_overlay_destinations(manifest)
+        manifest_identity = artifact_identity(manifest_path)
+        for row in manifest["overlays"]:
+            overlay_source = path_below(overlay_root, safe_relative(row.get("source")))
+            overlay_source_artifacts.append((overlay_source, artifact_identity(overlay_source)))
     extract_source_zip(source_zip, project_root, source_rows)
     base_rows = capture_inventory(project_root)
     verify_no_artifact_inode_reuse(base_rows, source_artifacts)
@@ -1472,16 +1759,25 @@ def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, pr
     apply_v7_deletions(manifest, source_rows, project_root)
     apply_overlay(manifest, overlay_root, project_root)
 
-    # The V7 receipt paths live under Logs, outside the measured inventory roots.
-    opening_root = path_below(project_root, V7_OPENING_ROOT)
-    if opening_root.exists() or opening_root.is_symlink():
-        fail("A prior V7 opening-evidence directory exists in the new project; preserving it.")
-    opening_root.mkdir(parents=True, exist_ok=False)
-    require_plain_directory(opening_root)
-    manifest_copy = path_below(project_root, V7_OVERLAY_MANIFEST_COPY_PATH)
+    # V7 evidence lives under Logs, outside the measured inventory roots.
+    if args.route == V7_ROUTE:
+        opening_root = path_below(project_root, V7_OPENING_ROOT)
+        if opening_root.exists() or opening_root.is_symlink():
+            fail("A prior V7 opening-evidence directory exists in the new project; preserving it.")
+        opening_root.mkdir(parents=True, exist_ok=False)
+        require_plain_directory(opening_root)
+        manifest_copy_relative = V7_OVERLAY_MANIFEST_COPY_PATH
+    else:
+        prepare_v7_projectile_input_evidence_root(project_root)
+        manifest_copy_relative = V7_PROJECTILE_INPUT_MANIFEST_COPY_PATH
+    manifest_copy = path_below(project_root, manifest_copy_relative)
     manifest_copy_sha = write_create_only(manifest_copy, manifest_path.read_bytes(), 0o444)
     if manifest_copy_sha != manifest_sha:
         fail("The in-project V7 overlay-manifest copy differs from the root-frozen exact bytes.")
+
+    if args.route == V7_PROJECTILE_INPUT_ROUTE:
+        verify_v7_outputs_absent(project_root)
+        verify_v7_projectile_input_outputs_absent(project_root)
 
     input_inventory = capture_inventory(project_root)
     verify_no_artifact_inode_reuse(input_inventory, source_artifacts)
@@ -1489,7 +1785,36 @@ def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, pr
     snapshot_sha = hash_inventory_content(content_rows_from_physical(input_inventory))
     if snapshot_sha == source_snapshot_sha:
         fail("The V7 overlay snapshot is indistinguishable from its frozen V6 source snapshot.")
-    verify_v7_outputs_absent(project_root)
+    if args.route == V7_ROUTE:
+        verify_v7_outputs_absent(project_root)
+    else:
+        if manifest_identity is None:
+            fail("The V7 projectile-input manifest physical identity was not captured.")
+        run_v7_projectile_input(
+            args,
+            workspace=workspace,
+            temp_root=temp_root,
+            project_root=project_root,
+            state_path=state_path,
+            results_root=results_root,
+            unity_logs_root=unity_logs_root,
+            source_zip=source_zip,
+            source_inventory=source_inventory,
+            manifest_path=manifest_path,
+            overlay_root=overlay_root,
+            unity=unity,
+            manifest=manifest,
+            manifest_sha=manifest_sha,
+            manifest_identity=manifest_identity,
+            manifest_copy=manifest_copy,
+            source_rows=source_rows,
+            source_snapshot_sha=source_snapshot_sha,
+            source_zip_identity=source_zip_identity,
+            source_inventory_identity=source_inventory_identity,
+            overlay_source_artifacts=overlay_source_artifacts,
+            input_inventory=input_inventory,
+        )
+        return
     prepare_v7_bundle_candidate(project_root)
 
     context_names = ("GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_WORKFLOW_REF")
@@ -1896,7 +2221,7 @@ def verify_v7_package_dependencies(project_root: Path, unity: Path, packages: li
 def run_acceptance(args: argparse.Namespace) -> None:
     global _preservation_context, _run_outcome
     workspace, temp_root, project_root, state_path, results_root = verify_environment(args)
-    if args.route == V7_ROUTE:
+    if args.route in V7_ROUTES:
         run_v7_export(args, workspace, temp_root, project_root, state_path, results_root)
         return
     source_zip = canonical(args.source_zip)
@@ -2037,15 +2362,15 @@ def run_acceptance(args: argparse.Namespace) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--route", choices=("v6", V7_ROUTE), default="v6",
-                        help="Explicitly select the preserved V6 A/B route or the separate V7 export route.")
+    parser.add_argument("--route", choices=("v6", V7_ROUTE, V7_PROJECTILE_INPUT_ROUTE), default="v6",
+                        help="Explicitly select the preserved V6 A/B route, V7 export, or V7 projectile-input materialization.")
     parser.add_argument("--workspace", required=True, type=Path)
     parser.add_argument("--source-zip", required=True, type=Path)
     parser.add_argument("--source-inventory", required=True, type=Path)
     parser.add_argument("--linux-manifest", type=Path,
-                        help="V6-only manifest input; forbidden when --route=v7-export.")
+                        help="V6-only manifest input; forbidden on V7 routes.")
     parser.add_argument("--v7-linux-manifest", type=Path,
-                        help="Root-frozen exact V7 overlay-union manifest; only accepted with --route=v7-export.")
+                        help="Root-frozen exact V7 overlay-union manifest; only accepted on explicit V7 routes.")
     parser.add_argument("--v7-linux-manifest-sha256",
                         help="Exact lowercase SHA-256 of the V7 overlay-union manifest frozen before CI.")
     parser.add_argument("--overlay-root", required=True, type=Path,
@@ -2061,6 +2386,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def route_display_name(route: str) -> str:
+    return {
+        "v6": "F10 V6 Linux diagnostic",
+        V7_ROUTE: "F10 V7 Linux export",
+        V7_PROJECTILE_INPUT_ROUTE: "F10 V7 projectile-input materialization",
+    }.get(route, "F10 Linux diagnostic")
+
+
 def main() -> int:
     global _failure_summary
     signal.signal(signal.SIGTERM, on_signal)
@@ -2071,20 +2404,20 @@ def main() -> int:
         run_acceptance(args)
     except ProcessGroupUnconfirmed as exc:
         _failure_summary = str(exc)
-        label = "F10 V7 Linux export" if args.route == V7_ROUTE else "F10 V6 Linux diagnostic"
+        label = route_display_name(args.route)
         print(f"{label} failed closed: {exc}", file=sys.stderr)
         exit_code = 93
     except (AcceptanceError, OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
         _failure_summary = str(exc)
         if not stop_child():
             _failure_summary += "; Unity process-group termination remains unconfirmed"
-        label = "F10 V7 Linux export" if args.route == V7_ROUTE else "F10 V6 Linux diagnostic"
+        label = route_display_name(args.route)
         print(f"{label} failed: {exc}", file=sys.stderr)
     except KeyboardInterrupt:
         stopped = stop_child()
         _failure_summary = ("interrupted; Unity process group stopped before license return" if stopped else
                             "interrupted; Unity process group termination remains unconfirmed")
-        label = "F10 V7 Linux export" if args.route == V7_ROUTE else "F10 V6 Linux diagnostic"
+        label = route_display_name(args.route)
         print(f"{label} interrupted; Unity process group cleanup was attempted.", file=sys.stderr)
         exit_code = 130
     finally:

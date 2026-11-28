@@ -278,6 +278,18 @@
       "source": "r6/01-packages-lock.json",
       "sha256": "6227d5177185d936f819ace66716d3b8628dde89de2c7f8fe4f719c49ba25ef9",
       "preimageSha256": "c4b62fe5b9236a3047d7f06b4880722a0338ddcfff321399cc88ccb3cfce6225"
+    },
+    {
+      "destination": "Assets/Luckbound/Editor/F10TechnicalProjectileInputGenerator.cs",
+      "source": "v7-live/Assets/Luckbound/Editor/F10TechnicalProjectileInputGenerator.cs",
+      "sha256": "9cd1761bb391760ed5f550de1d665c5758bd14bc9c54e36c6fb27163ee5e7cdf",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Editor/F10TechnicalProjectileInputGenerator.cs.meta",
+      "source": "v7-live/Assets/Luckbound/Editor/F10TechnicalProjectileInputGenerator.cs.meta",
+      "sha256": "421efb9276aedbea903831df1b23d8b4e1379218cce9cddbd4bb95458506ca67",
+      "preimageSha256": null
     }
   ],
   "deletions": [

@@ -15,6 +15,7 @@ on:
           - acceptance
           - framework-source
           - v7-export
+          - v7-projectile-input
 
 permissions:
   contents: read
@@ -80,7 +81,7 @@ jobs:
             '
 
       - name: Run the frozen diagnostic in one container
-        if: inputs.diagnostic_mode != 'framework-source' && inputs.diagnostic_mode != 'v7-export'
+        if: inputs.diagnostic_mode != 'framework-source' && inputs.diagnostic_mode != 'v7-export' && inputs.diagnostic_mode != 'v7-projectile-input'
         shell: bash
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
@@ -119,18 +120,23 @@ jobs:
             --unity-editor /opt/unity/Editor/Unity \
             --results-root /tmp/luckbound-run/evidence/results
 
-      - name: Export the SHA-pinned V7 physical inputs in one container
-        if: inputs.diagnostic_mode == 'v7-export'
+      - name: Run the SHA-pinned V7 route in one container
+        if: inputs.diagnostic_mode == 'v7-export' || inputs.diagnostic_mode == 'v7-projectile-input'
         shell: bash
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
           UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
           F10_IMAGE: unityci/editor:ubuntu-6000.6.10f1-base-4.0.0@sha256:b298e645b9982ee48dbcb90b77f900e82afd7eb59daf9512ed5a5220ee6911d5
+          F10_ROUTE: ${{ inputs.diagnostic_mode }}
         run: |
           set -euo pipefail
           payload="$GITHUB_WORKSPACE/ci/f10-linux"
-          evidence="$RUNNER_TEMP/f10-v7-linux-evidence"
+          if [[ "$F10_ROUTE" == "v7-projectile-input" ]]; then
+            evidence="$RUNNER_TEMP/f10-v7-projectile-input-linux-evidence"
+          else
+            evidence="$RUNNER_TEMP/f10-v7-linux-evidence"
+          fi
           test -d "$payload/v7-tools"
           test -d "$payload/v7-overlays"
           test -f "$payload/linux-v7-overlay-manifest.json"
@@ -151,9 +157,9 @@ jobs:
             --workspace /luckbound \
             --source-zip /luckbound/input/source.zip \
             --source-inventory /luckbound/input/source-inventory.json \
-            --route v7-export \
+            --route "$F10_ROUTE" \
             --v7-linux-manifest /luckbound/linux-v7-overlay-manifest.json \
-            --v7-linux-manifest-sha256 8c5bd79a57edfc22d1f0682ca5f1864fa8bc8d6353c1f716e7c373890661e279 \
+            --v7-linux-manifest-sha256 d714c55d7cf36e069172ea8e5c5381c01730dfbd7f5fe650370c8ed54bce53e8 \
             --overlay-root /luckbound/v7-overlays \
             --temp-root /tmp/luckbound-run \
             --project-root /tmp/luckbound-run/project \
@@ -171,10 +177,10 @@ jobs:
           retention-days: 7
 
       - name: Preserve V7 export results
-        if: always() && inputs.diagnostic_mode == 'v7-export'
+        if: always() && (inputs.diagnostic_mode == 'v7-export' || inputs.diagnostic_mode == 'v7-projectile-input')
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: f10-v7-linux-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/f10-v7-linux-evidence
+          name: f10-${{ inputs.diagnostic_mode == 'v7-projectile-input' && 'v7-projectile-input' || 'v7' }}-linux-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/${{ inputs.diagnostic_mode == 'v7-projectile-input' && 'f10-v7-projectile-input' || 'f10-v7' }}-linux-evidence
           if-no-files-found: warn
           retention-days: 7
