@@ -1585,7 +1585,7 @@ def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, pr
             fail(f"Unity V7 export changed a frozen input's bytes or Linux physical identity: {relative}")
     output_rows = [after_by_path[path] for path in sorted(expected_outputs)]
     _bundle_root, revision_id, bundle_manifest_sha, _bundle_manifest = verify_v7_bundle(
-        project_root, after_by_path, expected_outputs)
+        project_root, after_by_path, expected_outputs, unity)
 
     preflight_identity = artifact_identity(preflight_path)
     if preflight_identity["sha256"] != preflight_sha or preflight_identity["length"] != len(preflight_bytes):
@@ -1636,7 +1636,7 @@ def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, pr
 
 
 def verify_v7_bundle(project_root: Path, final_by_path: dict[str, dict[str, object]],
-                     expected_outputs: set[str]) -> tuple[Path, str, str, dict[str, object]]:
+                     expected_outputs: set[str], unity: Path) -> tuple[Path, str, str, dict[str, object]]:
     revisions_root = path_below(project_root, V7_BUNDLE_ROOT)
     require_plain_directory(revisions_root)
     entries = list(revisions_root.iterdir())
@@ -1733,39 +1733,158 @@ def verify_v7_bundle(project_root: Path, final_by_path: dict[str, dict[str, obje
     if not output_assets.issubset(dependencies):
         fail("The V7 bundle dependency set omits one or more of the eight generated assets.")
 
+    verify_v7_package_dependencies(project_root, unity, manifest["packageDependencies"],
+                                   dependencies, payloads, revision, final_by_path)
+    return revision, revision_id, manifest_sha, manifest
+
+
+def v7_physical_identity(info: os.stat_result) -> str:
+    return f"{os.major(info.st_dev)}:{os.minor(info.st_dev)}:{info.st_ino}"
+
+
+def verify_v7_package_dependencies(project_root: Path, unity: Path, packages: list[dict[str, object]],
+                                   dependencies: dict[str, dict[str, object]], payloads: dict[str, dict[str, object]],
+                                   revision: Path, final_by_path: dict[str, dict[str, object]]) -> None:
+    """Re-measure the fixed SDK anchor and actual imported root; never infer Embedded from an absent row."""
+    name = "com.unity.render-pipelines.universal"
+    version = "17.6.0"
+    prefix = "Packages/" + name + "/"
+    fixed = {
+        "Runtime/Materials/Sprite-Lit-Default.mat": (
+            "a5b48fce8d00d118149ab2d5ca8690c7458b595dfe9154ebf1bdbffb74d0e6d1",
+            "d4cb079f1d198d2581e2cea8713c761593c431bbf5cc48af4ea7f34c15fecd18",
+            "a97c105638bdf8b4a8650670310a4cd3"),
+        "Shaders/2D/Sprite-Lit-Default.shader": (
+            "1429736dff787ea67213a3fa96225eac12e516a5cb67e4d7f97162c8ce1bac52",
+            "26d26e3d3f4de88d22f9b156bc0e7c75ee64affeb1732f940e456ec8ae8c31fa",
+            "e260cfa7296ee7642b167f1eb5be5023"),
+    }
     package_paths = {path for path in dependencies if path.startswith("Packages/")}
-    package_files: set[str] = set()
-    for package in manifest["packageDependencies"]:
-        if not isinstance(package, dict) or not isinstance(package.get("files"), list):
-            fail("The V7 package dependency evidence contains a malformed BuiltIn package row.")
-        if package.get("packageSource") != "BuiltIn" or package.get("resolvedRootKind") != "builtin-editor":
-            fail("The V7 bundle permits only the exact Editor BuiltIn package source policy.")
-        for file_row in package["files"]:
-            if not isinstance(file_row, dict):
-                fail("A V7 package file evidence row is malformed.")
-            asset_path = safe_relative(file_row.get("projectRelativePath"))
-            if asset_path in package_files or asset_path not in package_paths:
-                fail(f"V7 package evidence repeats or adds an unlisted dependency path: {asset_path}")
-            package_files.add(asset_path)
+    builtin_paths = {path for path in package_paths if path.startswith(prefix)}
+    lock_path = path_below(project_root, "Packages/packages-lock.json")
+    lock_info = require_plain_file(lock_path)
+    protected_lock = final_by_path.get("Packages/packages-lock.json")
+    if protected_lock is None or lock_info.st_nlink != 1 or sha256_file(lock_path) != protected_lock["sha256"]:
+        fail("The frozen V7 package lock is absent, changed, or not a unique regular file.")
+    try:
+        lock = json.loads(lock_path.read_text(encoding="utf-8"))["dependencies"]
+    except (OSError, UnicodeError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        fail(f"The frozen V7 package lock is malformed: {exc}")
+    if not isinstance(lock, dict):
+        fail("The frozen V7 package lock has no dependency map.")
+    if builtin_paths:
+        if builtin_paths != {prefix + relative for relative in fixed} or len(packages) != 1:
+            fail("The V7 BuiltIn package evidence must cover exactly the two measured URP dependencies.")
+        entry = lock.get(name)
+        if not isinstance(entry, dict) or entry.get("source") != "builtin" or entry.get("version") != version:
+            fail("The frozen V7 lock does not identify the measured URP BuiltIn version.")
+    elif packages:
+        fail("The V7 bundle has BuiltIn evidence without the exact dependency closure.")
+
+    def package_json(root: Path, record: object) -> None:
+        if not isinstance(record, dict) or record.get("relativePath") != "package.json":
+            fail("V7 BuiltIn package.json physical evidence is missing.")
+        full = root / "package.json"
+        info = require_plain_file(full)
+        if (type(record.get("length")) is not int or record["length"] != info.st_size or
+                info.st_nlink != 1 or record.get("linkCount") != 1 or
+                record.get("identity") != v7_physical_identity(info) or
+                record.get("sha256") != "c6e945128e0005106ecf104e4f3f0c1e59c3f349cbf4b7e487cc0033ea8958ce" or
+                sha256_file(full) != record["sha256"]):
+            fail("V7 BuiltIn package.json bytes, identity, length or link count differ from the SDK capture.")
+        try:
+            document = json.loads(full.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            fail(f"V7 BuiltIn package.json cannot be parsed: {exc}")
+        if not isinstance(document, dict) or document.get("name") != name or document.get("version") != version:
+            fail("V7 BuiltIn package.json name/version differ from the measured SDK package.")
+
+    def files_at(root: Path, rows: object) -> dict[str, dict[str, object]]:
+        if not isinstance(rows, list) or len(rows) != len(builtin_paths):
+            fail("V7 BuiltIn file evidence has an incomplete dependency closure.")
+        measured: dict[str, dict[str, object]] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                fail("A V7 BuiltIn file evidence row is malformed.")
+            asset_path = safe_relative(row.get("projectRelativePath"))
+            relative = safe_relative(row.get("relativePath"))
+            if asset_path not in builtin_paths or asset_path in measured or asset_path != prefix + relative or relative not in fixed:
+                fail("V7 BuiltIn file evidence repeats or adds an unmeasured dependency.")
             dependency = dependencies[asset_path]
-            if file_row.get("sha256") != dependency["assetSha256"] or \
-                    file_row.get("metaSha256") != dependency["metaSha256"] or \
-                    file_row.get("linkCount") != 1 or file_row.get("metaLinkCount") != 1:
-                fail(f"V7 BuiltIn package statx/hash evidence differs from the exact bundle payload: {asset_path}")
-    if not package_files.issubset(package_paths):
-        fail("V7 BuiltIn package evidence adds a path outside the exact Packages/ dependency set.")
-    local_package_paths = package_paths - package_files
-    for asset_path in local_package_paths:
+            expected_asset, expected_meta, expected_guid = fixed[relative]
+            if (dependency["assetSha256"] != expected_asset or dependency["metaSha256"] != expected_meta or
+                    dependency["guid"] != expected_guid or row.get("roles") != ["asset-database-dependency"] or
+                    row.get("assetPaths") != [asset_path]):
+                fail("V7 BuiltIn dependency hash/GUID/roles differ from the measured SDK assets.")
+            for suffix, sha_field, length_field, identity_field, links_field, payload_key in (
+                    ("", "sha256", "length", "identity", "linkCount", "assetPayloadPath"),
+                    (".meta", "metaSha256", "metaLength", "metaIdentity", "metaLinkCount", "metaPayloadPath")):
+                full = path_below(root, relative + suffix)
+                info = require_plain_file(full)
+                payload = payloads[dependency[payload_key]]
+                if (type(row.get(length_field)) is not int or row[length_field] != info.st_size or
+                        info.st_nlink != 1 or row.get(links_field) != 1 or
+                        row.get(identity_field) != v7_physical_identity(info) or
+                        row.get(sha_field) != payload["sha256"] or row[length_field] != payload["bytes"] or
+                        sha256_file(full) != row[sha_field]):
+                    fail(f"V7 BuiltIn physical file evidence differs from the exact exported payload: {full}")
+                if suffix == ".meta":
+                    guids = re.findall(r"^guid: ([0-9a-f]{32})\s*$", full.read_text(encoding="utf-8"), re.MULTILINE)
+                    if guids != [expected_guid]:
+                        fail("V7 BuiltIn .meta GUID differs from its bundle dependency.")
+            measured[asset_path] = row
+        return measured
+
+    for package in packages:
+        sdk_root = canonical(unity.parent / "Data/Resources/PackageManager/BuiltInPackages" / name)
+        if (not isinstance(package, dict) or package.get("packageName") != name or
+                package.get("packageVersion") != version or package.get("packageSource") != "BuiltIn" or
+                package.get("packageAssetPath") != "Packages/" + name or
+                package.get("resolvedRootKind") != "builtin-editor" or
+                package.get("resolvedRootRelativePath") != "@editor/Data/Resources/PackageManager/BuiltInPackages/" + name or
+                package.get("resolvedRootAbsolutePath") != str(sdk_root) or
+                package.get("resolvedRootIdentity") != v7_physical_identity(require_plain_directory(sdk_root)) or
+                not isinstance(package.get("dependencyAssetPaths"), list) or
+                len(package["dependencyAssetPaths"]) != len(builtin_paths) or
+                set(package["dependencyAssetPaths"]) != builtin_paths or
+                any(package.get(key) not in (None, "") for key in
+                    ("registryUrl", "lockEntrySource", "lockEntryVersion", "lockEntryUrl", "lockEntryHash", "lockFileSha256"))):
+            fail("V7 BuiltIn package row is outside the fixed SDK/package/source policy.")
+        package_json(sdk_root, package.get("packageJson"))
+        sdk_files = files_at(sdk_root, package.get("files"))
+        imported = package.get("importedResolution")
+        if not isinstance(imported, dict) or not isinstance(imported.get("rootAbsolutePath"), str):
+            fail("V7 BuiltIn imported-resolution evidence is mandatory.")
+        imported_root = canonical(imported["rootAbsolutePath"])
+        if str(imported_root) != imported["rootAbsolutePath"]:
+            fail("V7 BuiltIn imported root is not canonical.")
+        kind = imported.get("rootKind")
+        if not ((kind == "sdk-root" and imported_root == sdk_root) or
+                (kind == "project-package-cache" and imported_root.parent == canonical(project_root / "Library/PackageCache") and
+                 imported_root.name.startswith(name + "@") and len(imported_root.name) > len(name) + 1)):
+            fail("V7 BuiltIn imported root is neither the SDK nor the actual direct project cache child.")
+        if imported.get("rootIdentity") != v7_physical_identity(require_plain_directory(imported_root)):
+            fail("V7 BuiltIn imported-root physical identity changed.")
+        package_json(imported_root, imported.get("packageJson"))
+        imported_files = files_at(imported_root, imported.get("files"))
+        for asset_path in builtin_paths:
+            if any(imported_files[asset_path][key] != sdk_files[asset_path][key]
+                   for key in ("sha256", "length", "metaSha256", "metaLength")):
+                fail("V7 BuiltIn imported bytes differ from the measured SDK anchor.")
+
+    for asset_path in package_paths - builtin_paths:
+        package_name = asset_path.split("/")[1]
+        entry = lock.get(package_name)
+        if not isinstance(entry, dict) or entry.get("source") != "embedded":
+            fail("An unlisted V7 package dependency is not a protected Embedded package.")
         dependency = dependencies[asset_path]
         for relative, expected_sha in ((asset_path, dependency["assetSha256"]),
                                        (asset_path + ".meta", dependency["metaSha256"])):
             row = final_by_path.get(relative)
-            if row is None or row["linkCount"] != 1 or row["sha256"] != expected_sha:
-                fail(f"A project-local V7 package dependency is absent from the protected inventory or differs from its bundle hash: {relative}")
-            local_path = path_below(project_root, relative)
-            if require_plain_file(local_path).st_nlink != 1 or sha256_file(local_path) != expected_sha:
-                fail(f"A project-local V7 package dependency changed after input inventory capture: {relative}")
-    return revision, revision_id, manifest_sha, manifest
+            full = path_below(project_root, relative)
+            info = require_plain_file(full)
+            if row is None or row["linkCount"] != 1 or row["sha256"] != expected_sha or info.st_nlink != 1 or sha256_file(full) != expected_sha:
+                fail(f"A V7 Embedded dependency is absent from the protected inventory or changed: {relative}")
 
 
 def run_acceptance(args: argparse.Namespace) -> None:

@@ -499,6 +499,10 @@ namespace Luckbound.App
             var packageFiles = manifest.packageDependencies
                 .SelectMany(row => row.files ?? Array.Empty<F10DiagnosticLinuxPackageDependencyFile>())
                 .ToDictionary(row => row.projectRelativePath, StringComparer.Ordinal);
+            var packageRowsByPath = manifest.packageDependencies
+                .SelectMany(package => (package.files ?? Array.Empty<F10DiagnosticLinuxPackageDependencyFile>())
+                    .Select(file => new { file.projectRelativePath, Package = package }))
+                .ToDictionary(row => row.projectRelativePath, row => row.Package, StringComparer.Ordinal);
             if (!new HashSet<string>(packageFiles.Keys, StringComparer.Ordinal).SetEquals(externalPackagePaths))
                 throw new InvalidDataException("The V7 BuiltIn package evidence does not cover its exact external Packages/ dependency set.");
             foreach (BundleDependencyRecord dependency in manifest.dependencies.Where(row => row != null &&
@@ -508,6 +512,15 @@ namespace Luckbound.App
                     !string.Equals(file.sha256, dependency.assetSha256, StringComparison.Ordinal) ||
                     !string.Equals(file.metaSha256, dependency.metaSha256, StringComparison.Ordinal))
                     throw new InvalidDataException("The V7 package statx/allowlist bytes differ from the exact bundled asset or .meta payload: " + dependency.assetPath);
+                F10DiagnosticLinuxPackageDependency package = packageRowsByPath[dependency.assetPath];
+                string metaPath = Path.Combine(package.resolvedRootAbsolutePath,
+                    (file.relativePath + ".meta").Replace('/', Path.DirectorySeparatorChar));
+                string assetDatabaseGuid = AssetDatabaseFacade.AssetPathToGUID(dependency.assetPath);
+                string metaGuid = F10DiagnosticLinuxRuntimeEvidenceReader.ReadV7PackageMetaGuid(metaPath);
+                if (string.IsNullOrWhiteSpace(assetDatabaseGuid) ||
+                    !string.Equals(assetDatabaseGuid, dependency.guid, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(metaGuid, dependency.guid, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("BuiltIn .meta GUID, live AssetDatabase GUID, and bundle dependency GUID disagree: " + dependency.assetPath);
             }
         }
 

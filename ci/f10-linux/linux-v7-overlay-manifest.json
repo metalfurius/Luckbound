@@ -24,7 +24,7 @@
     {
       "destination": "Assets/Luckbound/Editor/F10TechnicalPhysicalDescriptorExporter.cs",
       "source": "v7-live/Assets/Luckbound/Editor/F10TechnicalPhysicalDescriptorExporter.cs",
-      "sha256": "18048f97cddba6a84404812ae2616b8bba615148bdac12448c2978dac2b039c1",
+      "sha256": "9c875f2750f0668ab11484f0c800ebf50a989ad88769802a8484cf9e16dfc693",
       "preimageSha256": "2f5d1f8c549f65a6257ca52cbe3b4d6f25db1fd792af175075bbb6556ebd3860"
     },
     {
@@ -120,7 +120,7 @@
     {
       "destination": "Assets/Luckbound/Scripts/App/F10DiagnosticLinuxRuntimeEvidence.cs",
       "source": "v7-live/Assets/Luckbound/Scripts/App/F10DiagnosticLinuxRuntimeEvidence.cs",
-      "sha256": "1eee587c81cb8894c1a453f7c3a078add1ccf07b5402ded608ae1165df685fc6",
+      "sha256": "fb7c73b76b5766324269238893693356ec3648d8167615bb50245cfb2adae2f2",
       "preimageSha256": null
     },
     {
@@ -156,7 +156,7 @@
     {
       "destination": "Assets/Luckbound/Scripts/App/F10V7VerifiedPhysicalInputs.cs",
       "source": "v7-live/Assets/Luckbound/Scripts/App/F10V7VerifiedPhysicalInputs.cs",
-      "sha256": "46cc0eb486b116ca70ab3238a8a49ff5a5a43a645b6963545661bf1c8b9a8c37",
+      "sha256": "e800794f531d15b8a29abe13a6f14c06d0cf62223589750dea0429593d7f736c",
       "preimageSha256": null
     },
     {

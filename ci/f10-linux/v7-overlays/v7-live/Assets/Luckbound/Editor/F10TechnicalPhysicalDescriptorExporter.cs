@@ -1285,6 +1285,10 @@ namespace Luckbound.Editor
             if (assetPath.StartsWith("Assets/", StringComparison.Ordinal)) return ProjectPath(assetPath);
             if (!assetPath.StartsWith("Packages/", StringComparison.Ordinal))
                 throw new InvalidOperationException("Only project Assets/Packages dependencies can be frozen: " + assetPath);
+            if (Application.platform == RuntimePlatform.LinuxEditor)
+                return F10DiagnosticLinuxRuntimeEvidenceReader.ResolveV7PhysicalAssetPath(assetPath,
+                    CanonicalPath(Directory.GetParent(Application.dataPath).FullName));
+
             UnityEditor.PackageManager.PackageInfo package = UnityEditor.PackageManager.PackageInfo.FindForAssetPath(assetPath);
             if (package == null || string.IsNullOrWhiteSpace(package.name) || string.IsNullOrWhiteSpace(package.version) ||
                 string.IsNullOrWhiteSpace(package.resolvedPath) || string.IsNullOrWhiteSpace(package.assetPath) ||

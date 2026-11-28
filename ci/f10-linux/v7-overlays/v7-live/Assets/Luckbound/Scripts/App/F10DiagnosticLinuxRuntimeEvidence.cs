@@ -237,6 +237,28 @@ namespace Luckbound.App
         public string lockFileSha256;
         public string[] dependencyAssetPaths;
         public F10DiagnosticLinuxPackageDependencyFile[] files;
+        public F10DiagnosticLinuxPackageJsonFile packageJson;
+        public F10DiagnosticLinuxImportedPackageResolution importedResolution;
+    }
+
+    [Serializable]
+    internal sealed class F10DiagnosticLinuxPackageJsonFile
+    {
+        public string relativePath;
+        public string sha256;
+        public long length;
+        public string identity;
+        public uint linkCount;
+    }
+
+    [Serializable]
+    internal sealed class F10DiagnosticLinuxImportedPackageResolution
+    {
+        public string rootKind;
+        public string rootAbsolutePath;
+        public string rootIdentity;
+        public F10DiagnosticLinuxPackageJsonFile packageJson;
+        public F10DiagnosticLinuxPackageDependencyFile[] files;
     }
 
     [Serializable]
@@ -352,8 +374,15 @@ namespace Luckbound.App
         private const string MaterializationSchema = "ci-linux-materialization-diagnostic";
         private const string SnapshotSchema = "ci-linux-diagnostic";
         private const string BuiltInUniversalPackageName = "com.unity.render-pipelines.universal";
+        private const string BuiltInUniversalPackageVersion = "17.6.0";
+        private const string BuiltInUniversalPackageJsonSha256 = "c6e945128e0005106ecf104e4f3f0c1e59c3f349cbf4b7e487cc0033ea8958ce";
         private const string PackageLockRelativePath = "Packages/packages-lock.json";
         private const string BuiltInUniversalRootRelativePath = "@editor/Data/Resources/PackageManager/BuiltInPackages/com.unity.render-pipelines.universal";
+        private static readonly string[] V7BuiltInUniversalAssetPaths =
+        {
+            "Packages/com.unity.render-pipelines.universal/Runtime/Materials/Sprite-Lit-Default.mat",
+            "Packages/com.unity.render-pipelines.universal/Shaders/2D/Sprite-Lit-Default.shader"
+        };
         private const int ReceiptSchemaVersion = 1;
         private const int AtFileDescriptorCurrentWorkingDirectory = -100;
         private const int StatxSyncType = 0;
@@ -1205,83 +1234,71 @@ namespace Luckbound.App
             string[] paths = (dependencyAssetPaths ?? throw new ArgumentNullException(nameof(dependencyAssetPaths)))
                 .Select(NormalizeRelativePath).Distinct(StringComparer.Ordinal).OrderBy(path => path, StringComparer.Ordinal).ToArray();
             string projectRoot = CanonicalPath(Path.GetFullPath(Directory.GetParent(Application.dataPath).FullName));
-            var externalPaths = new HashSet<string>(StringComparer.Ordinal);
             var localPaths = new HashSet<string>(StringComparer.Ordinal);
-            var groups = new Dictionary<string, LinuxPackageDependencyGroup>(StringComparer.Ordinal);
+            var groups = new Dictionary<string, V7LinuxPackageDependencyGroup>(StringComparer.Ordinal);
             foreach (string assetPath in paths)
             {
                 PackageInfo info = PackageInfo.FindForAssetPath(assetPath);
-                if (info == null || string.IsNullOrWhiteSpace(info.name) ||
-                    string.IsNullOrWhiteSpace(info.assetPath) || string.IsNullOrWhiteSpace(info.resolvedPath) ||
-                    !assetPath.StartsWith(info.assetPath + "/", StringComparison.Ordinal))
-                    throw new InvalidDataException("A V7 dependency is not bound to its exact PackageInfo asset path: " + assetPath);
-                string root = CanonicalPath(info.resolvedPath);
-                if (IsV7ProjectLocalPackageRoot(info, projectRoot))
+                V7PackageResolution resolution = ResolveV7PackageAsset(assetPath, info, projectRoot);
+                if (resolution.Kind == V7PackageResolutionKind.Embedded)
                 {
                     localPaths.Add(assetPath);
                     continue;
                 }
-                if (info.source != PackageSource.BuiltIn)
-                    throw new InvalidDataException("An external V7 package dependency is not an Editor BuiltIn package: " + assetPath);
-                externalPaths.Add(assetPath);
-                string key = info.name + "\0" + root;
-                if (!groups.TryGetValue(key, out LinuxPackageDependencyGroup group))
+                string key = info.name + "\0" + resolution.SdkRoot + "\0" + resolution.ImportedRoot;
+                if (!groups.TryGetValue(key, out V7LinuxPackageDependencyGroup group))
                 {
-                    group = new LinuxPackageDependencyGroup(info, root);
+                    group = new V7LinuxPackageDependencyGroup(resolution);
                     groups.Add(key, group);
                 }
-                else if (!PackageInfoMatches(group.Info, info))
+                else if (!PackageInfoMatches(group.Resolution.Info, info) ||
+                    !V7PackageResolutionMatches(group.Resolution, resolution))
                     throw new InvalidDataException("PackageInfo changed while capturing the V7 live AssetDatabase closure: " + assetPath);
                 group.AssetPaths.Add(assetPath);
-
-                string relative = assetPath.Substring(info.assetPath.Length + 1);
-                string fullPath = Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
-                if (!IsPathEqualOrWithin(fullPath, root) || PathEquals(fullPath, root))
-                    throw new InvalidDataException("A V7 BuiltIn package dependency escaped its exact resolved root: " + assetPath);
-                EnsurePlainFileAndAncestors(fullPath);
-                string metaPath = fullPath + ".meta";
-                EnsurePlainFileAndAncestors(metaPath);
-                F10DiagnosticLinuxFileMetadata assetMetadata = InspectRegularFile(fullPath);
-                F10DiagnosticLinuxFileMetadata metaMetadata = InspectRegularFile(metaPath);
-                if (assetMetadata.LinkCount != 1 || metaMetadata.LinkCount != 1)
-                    throw new InvalidDataException("V7 BuiltIn package dependencies reject hard-linked asset or .meta bytes: " + assetPath);
-                F10DiagnosticLinuxPackageDependencyFile file = new F10DiagnosticLinuxPackageDependencyFile
-                {
-                    relativePath = relative,
-                    projectRelativePath = assetPath,
-                    roles = new[] { "asset-database-dependency" },
-                    assetPaths = new[] { assetPath },
-                    sha256 = HashFile(fullPath),
-                    length = assetMetadata.Length,
-                    identity = assetMetadata.Identity,
-                    linkCount = assetMetadata.LinkCount,
-                    metaSha256 = HashFile(metaPath),
-                    metaLength = metaMetadata.Length,
-                    metaIdentity = metaMetadata.Identity,
-                    metaLinkCount = metaMetadata.LinkCount
-                };
-                group.Files.Add(assetPath, file);
+                F10DiagnosticLinuxPackageDependencyFile sdkFile = CaptureV7PackageFile(
+                    resolution.SdkRoot, resolution.Info.assetPath, assetPath);
+                F10DiagnosticLinuxPackageDependencyFile importedFile = CaptureV7PackageFile(
+                    resolution.ImportedRoot, resolution.Info.assetPath, assetPath);
+                ValidateV7PackageFileGuid(assetPath, resolution.SdkRoot, sdkFile);
+                ValidateV7PackageFileGuid(assetPath, resolution.ImportedRoot, importedFile);
+                if (!V7PackageFileBytesMatch(sdkFile, importedFile))
+                    throw new InvalidDataException("The imported BuiltIn asset or .meta bytes differ from the SDK anchor: " + assetPath);
+                group.Files.Add(assetPath, sdkFile);
+                group.ImportedFiles.Add(assetPath, importedFile);
             }
 
-            F10DiagnosticLinuxPackageDependency[] rows = groups.Values.OrderBy(group => group.Info.name, StringComparer.Ordinal)
-                .Select(group => new F10DiagnosticLinuxPackageDependency
+            F10DiagnosticLinuxPackageDependency[] rows = groups.Values.OrderBy(group => group.Resolution.Info.name, StringComparer.Ordinal)
+                .Select(group =>
                 {
-                    packageName = group.Info.name,
-                    packageVersion = group.Info.version,
-                    packageSource = group.Info.source.ToString(),
-                    packageId = group.Info.packageId,
-                    packageAssetPath = group.Info.assetPath,
-                    resolvedRootKind = "builtin-editor",
-                    resolvedRootRelativePath = BuiltInUniversalRootRelativePath.Substring(0,
-                        BuiltInUniversalRootRelativePath.LastIndexOf('/') + 1) + group.Info.name,
-                    resolvedRootAbsolutePath = group.ResolvedRoot,
-                    resolvedRootIdentity = InspectDirectory(group.ResolvedRoot).Identity,
-                    dependencyAssetPaths = group.AssetPaths.OrderBy(path => path, StringComparer.Ordinal).ToArray(),
-                    files = group.Files.Values.OrderBy(file => file.projectRelativePath, StringComparer.Ordinal).ToArray()
+                    if (!group.AssetPaths.SetEquals(V7BuiltInUniversalAssetPaths))
+                        throw new InvalidDataException("The V7 BuiltIn closure must cover exactly the two measured URP asset paths.");
+                    V7PackageResolution resolution = group.Resolution;
+                    return new F10DiagnosticLinuxPackageDependency
+                    {
+                        packageName = resolution.Info.name,
+                        packageVersion = resolution.Info.version,
+                        packageSource = resolution.Info.source.ToString(),
+                        packageId = resolution.Info.packageId,
+                        packageAssetPath = resolution.Info.assetPath,
+                        resolvedRootKind = "builtin-editor",
+                        resolvedRootRelativePath = BuiltInUniversalRootRelativePath,
+                        resolvedRootAbsolutePath = resolution.SdkRoot,
+                        resolvedRootIdentity = resolution.SdkRootIdentity,
+                        dependencyAssetPaths = group.AssetPaths.OrderBy(path => path, StringComparer.Ordinal).ToArray(),
+                        files = group.Files.Values.OrderBy(file => file.projectRelativePath, StringComparer.Ordinal).ToArray(),
+                        packageJson = resolution.SdkPackageJson,
+                        importedResolution = new F10DiagnosticLinuxImportedPackageResolution
+                        {
+                            rootKind = resolution.ImportedRootKind,
+                            rootAbsolutePath = resolution.ImportedRoot,
+                            rootIdentity = resolution.ImportedRootIdentity,
+                            packageJson = resolution.ImportedPackageJson,
+                            files = group.ImportedFiles.Values.OrderBy(file => file.projectRelativePath, StringComparer.Ordinal).ToArray()
+                        }
+                    };
                 }).ToArray();
             ValidateV7LocalPackageDependencies(localPaths);
-            ValidatePackageDependencies(externalPaths, rows);
-            ValidateV7PackageDependencyMetadata(rows);
+            ValidateV7PackageDependencies(new HashSet<string>(groups.Values.SelectMany(group => group.AssetPaths), StringComparer.Ordinal), rows);
             return rows.Select(PackageDependencyToJson).Cast<object>().ToArray();
         }
 
@@ -1293,11 +1310,10 @@ namespace Luckbound.App
                 .Select(NormalizeRelativePath).Distinct(StringComparer.Ordinal).OrderBy(path => path, StringComparer.Ordinal))
             {
                 PackageInfo info = PackageInfo.FindForAssetPath(assetPath);
-                if (info == null || string.IsNullOrWhiteSpace(info.assetPath) || string.IsNullOrWhiteSpace(info.resolvedPath) ||
-                    !assetPath.StartsWith(info.assetPath + "/", StringComparison.Ordinal) ||
-                    !IsV7ProjectLocalPackageRoot(info, projectRoot))
-                    throw new InvalidDataException("A V7 project-local package dependency is not bound to its exact in-project PackageInfo root: " + assetPath);
-                string packageRoot = CanonicalPath(info.resolvedPath);
+                V7PackageResolution resolution = ResolveV7PackageAsset(assetPath, info, projectRoot);
+                if (resolution.Kind != V7PackageResolutionKind.Embedded)
+                    throw new InvalidDataException("A V7 non-BuiltIn package dependency is not PackageInfo.source Embedded: " + assetPath);
+                string packageRoot = resolution.EmbeddedRoot;
                 EnsureExistingDirectoryAndAncestorsArePlain(packageRoot);
                 string relative = assetPath.Substring(info.assetPath.Length + 1);
                 string fullPath = Path.GetFullPath(Path.Combine(packageRoot,
@@ -1314,57 +1330,363 @@ namespace Luckbound.App
             }
         }
 
-        private static bool IsV7ProjectLocalPackageRoot(PackageInfo info, string projectRoot)
+        internal static string ResolveV7PhysicalAssetPath(string assetPath, string projectRoot)
         {
-            if (info == null || string.IsNullOrWhiteSpace(info.assetPath) || string.IsNullOrWhiteSpace(info.resolvedPath))
-                return false;
-            string resolvedRoot = CanonicalPath(info.resolvedPath);
-            if (!IsPathEqualOrWithin(resolvedRoot, projectRoot) || PathEquals(resolvedRoot, projectRoot))
-                return false;
-            string expectedRoot = CanonicalPath(Path.Combine(projectRoot,
-                info.assetPath.Replace('/', Path.DirectorySeparatorChar)));
-            if (!PathEquals(resolvedRoot, expectedRoot))
-                throw new InvalidDataException("A project-local PackageInfo resolved root differs from its exact Packages asset path: " + info.assetPath);
-            return true;
+            string normalized = NormalizeRelativePath(assetPath);
+            PackageInfo info = PackageInfo.FindForAssetPath(normalized);
+            V7PackageResolution resolution = ResolveV7PackageAsset(normalized, info, CanonicalPath(projectRoot));
+            string relative = normalized.Substring(info.assetPath.Length + 1);
+            string root = resolution.Kind == V7PackageResolutionKind.BuiltIn
+                ? resolution.SdkRoot : resolution.EmbeddedRoot;
+            string fullPath = Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
+            if (!IsPathEqualOrWithin(fullPath, root) || PathEquals(fullPath, root))
+                throw new InvalidDataException("A V7 physical package dependency escaped its exact resolved root: " + normalized);
+            EnsurePlainFileAndAncestors(fullPath);
+            return fullPath;
         }
 
         internal static void ValidateV7PackageDependencies(ISet<string> dependencyAssetPaths,
             F10DiagnosticLinuxPackageDependency[] packageDependencies)
         {
             EnsureLinuxRuntime();
-            ValidatePackageDependencies(dependencyAssetPaths, packageDependencies);
-            ValidateV7PackageDependencyMetadata(packageDependencies);
+            if (dependencyAssetPaths == null || packageDependencies == null)
+                throw new InvalidDataException("V7 Linux package paths and evidence rows are required.");
+
+            string projectRoot = CanonicalPath(Path.GetFullPath(Directory.GetParent(Application.dataPath).FullName));
+            var expectedGroups = new Dictionary<string, V7LinuxPackageDependencyGroup>(StringComparer.Ordinal);
+            foreach (string rawAssetPath in dependencyAssetPaths.OrderBy(path => path, StringComparer.Ordinal))
+            {
+                string assetPath = NormalizeRelativePath(rawAssetPath);
+                PackageInfo info = PackageInfo.FindForAssetPath(assetPath);
+                V7PackageResolution resolution = ResolveV7PackageAsset(assetPath, info, projectRoot);
+                if (resolution.Kind != V7PackageResolutionKind.BuiltIn)
+                    throw new InvalidDataException("A V7 BuiltIn evidence path is not PackageInfo.source BuiltIn: " + assetPath);
+                string key = info.name + "\0" + resolution.SdkRoot + "\0" + resolution.ImportedRoot;
+                if (!expectedGroups.TryGetValue(key, out V7LinuxPackageDependencyGroup group))
+                {
+                    group = new V7LinuxPackageDependencyGroup(resolution);
+                    expectedGroups.Add(key, group);
+                }
+                else if (!PackageInfoMatches(group.Resolution.Info, info) ||
+                    !V7PackageResolutionMatches(group.Resolution, resolution))
+                    throw new InvalidDataException("PackageInfo changed while validating the V7 AssetDatabase closure: " + assetPath);
+                group.AssetPaths.Add(assetPath);
+            }
+
+            if (expectedGroups.Values.Any(group => !group.AssetPaths.SetEquals(V7BuiltInUniversalAssetPaths)) ||
+                packageDependencies.Length != expectedGroups.Count)
+                throw new InvalidDataException("The V7 BuiltIn package rows do not cover exactly the two measured URP dependencies.");
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (F10DiagnosticLinuxPackageDependency row in packageDependencies)
+            {
+                if (row == null || row.importedResolution == null || string.IsNullOrWhiteSpace(row.packageName) ||
+                    string.IsNullOrWhiteSpace(row.resolvedRootAbsolutePath) ||
+                    string.IsNullOrWhiteSpace(row.importedResolution.rootAbsolutePath))
+                    throw new InvalidDataException("A V7 BuiltIn package row or imported-resolution record is incomplete.");
+                string sdkRoot = CanonicalPath(row.resolvedRootAbsolutePath);
+                string importedRoot = CanonicalPath(row.importedResolution.rootAbsolutePath);
+                string key = row.packageName + "\0" + sdkRoot + "\0" + importedRoot;
+                if (!seen.Add(key) || !expectedGroups.TryGetValue(key, out V7LinuxPackageDependencyGroup group))
+                    throw new InvalidDataException("A V7 BuiltIn package row is duplicate or outside the live PackageInfo closure: " + row.packageName);
+
+                V7PackageResolution resolution = group.Resolution;
+                PackageInfo info = resolution.Info;
+                if (!string.Equals(row.packageName, BuiltInUniversalPackageName, StringComparison.Ordinal) ||
+                    !string.Equals(row.packageVersion, BuiltInUniversalPackageVersion, StringComparison.Ordinal) ||
+                    !string.Equals(row.packageSource, PackageSource.BuiltIn.ToString(), StringComparison.Ordinal) ||
+                    !string.Equals(row.packageId ?? string.Empty, info.packageId ?? string.Empty, StringComparison.Ordinal) ||
+                    !string.Equals(row.packageAssetPath, "Packages/" + BuiltInUniversalPackageName, StringComparison.Ordinal) ||
+                    !string.Equals(row.resolvedRootKind, "builtin-editor", StringComparison.Ordinal) ||
+                    !string.Equals(row.resolvedRootRelativePath, BuiltInUniversalRootRelativePath, StringComparison.Ordinal) ||
+                    !PathEquals(row.resolvedRootAbsolutePath, resolution.SdkRoot) ||
+                    !string.Equals(row.resolvedRootIdentity, resolution.SdkRootIdentity, StringComparison.Ordinal) ||
+                    !string.Equals(row.importedResolution.rootKind, resolution.ImportedRootKind, StringComparison.Ordinal) ||
+                    !PathEquals(row.importedResolution.rootAbsolutePath, resolution.ImportedRoot) ||
+                    !string.Equals(row.importedResolution.rootIdentity, resolution.ImportedRootIdentity, StringComparison.Ordinal) ||
+                    !string.IsNullOrEmpty(row.registryUrl) || !string.IsNullOrEmpty(row.lockEntrySource) ||
+                    !string.IsNullOrEmpty(row.lockEntryVersion) || !string.IsNullOrEmpty(row.lockEntryUrl) ||
+                    !string.IsNullOrEmpty(row.lockEntryHash) || !string.IsNullOrEmpty(row.lockFileSha256) ||
+                    row.dependencyAssetPaths == null ||
+                    row.dependencyAssetPaths.Length != group.AssetPaths.Count ||
+                    !new HashSet<string>(row.dependencyAssetPaths, StringComparer.Ordinal).SetEquals(group.AssetPaths))
+                    throw new InvalidDataException("A V7 BuiltIn package row differs from live PackageInfo, root, or AssetDatabase paths: " + row.packageName);
+
+                ValidateV7PackageJson(row.packageJson, resolution.SdkRoot, resolution.SdkPackageJson);
+                ValidateV7PackageJson(row.importedResolution.packageJson, resolution.ImportedRoot, resolution.ImportedPackageJson);
+                IDictionary<string, F10DiagnosticLinuxPackageDependencyFile> sdkFiles =
+                    ValidateV7PackageFileRows(row.files, resolution.SdkRoot, info.assetPath, group.AssetPaths);
+                IDictionary<string, F10DiagnosticLinuxPackageDependencyFile> importedFiles =
+                    ValidateV7PackageFileRows(row.importedResolution.files, resolution.ImportedRoot, info.assetPath, group.AssetPaths);
+                foreach (string assetPath in group.AssetPaths)
+                    if (!V7PackageFileBytesMatch(sdkFiles[assetPath], importedFiles[assetPath]))
+                        throw new InvalidDataException("The imported BuiltIn asset or .meta bytes differ from the SDK anchor: " + assetPath);
+            }
         }
 
-        private static void ValidateV7PackageDependencyMetadata(F10DiagnosticLinuxPackageDependency[] packageDependencies)
+        private static V7PackageResolution ResolveV7PackageAsset(string assetPath, PackageInfo info, string projectRoot)
         {
-            if (packageDependencies == null) throw new InvalidDataException("V7 Linux package evidence is missing.");
-            foreach (F10DiagnosticLinuxPackageDependency package in packageDependencies)
+            EnsureLinuxRuntime();
+            if (info == null)
+                throw new InvalidDataException("PackageInfo.FindForAssetPath returned no PackageInfo for " + assetPath);
+
+            UnityEngine.Debug.Log("F10 V7 PackageInfo actual: source=" + info.source +
+                " assetPath=" + (info.assetPath ?? "<null>") + " resolvedPath=" + (info.resolvedPath ?? "<null>"));
+
+            switch (info.source)
             {
-                foreach (F10DiagnosticLinuxPackageDependencyFile row in package.files)
+                case PackageSource.Embedded:
                 {
-                    string assetPath = NormalizeRelativePath(row == null ? null : row.projectRelativePath);
-                    if (!IsSha256(row.metaSha256) || row.metaLength < 0 || row.metaLinkCount != 1 ||
-                        string.IsNullOrWhiteSpace(row.metaIdentity))
-                        throw new InvalidDataException("The V7 BuiltIn package .meta evidence is incomplete: " + assetPath);
-                    string root = CanonicalPath(package.resolvedRootAbsolutePath);
-                    string metaPath = Path.GetFullPath(Path.Combine(root,
-                        (row.relativePath + ".meta").Replace('/', Path.DirectorySeparatorChar)));
-                    if (!IsPathEqualOrWithin(metaPath, root) || PathEquals(metaPath, root))
-                        throw new InvalidDataException("A V7 BuiltIn package .meta path escaped its resolved root: " + assetPath);
-                    EnsurePlainFileAndAncestors(metaPath);
-                    F10DiagnosticLinuxFileMetadata metadata = InspectRegularFile(metaPath);
-                    if (metadata.LinkCount != row.metaLinkCount || metadata.Length != row.metaLength ||
-                        !string.Equals(metadata.Identity, row.metaIdentity, StringComparison.Ordinal) ||
-                        !string.Equals(HashFile(metaPath), row.metaSha256, StringComparison.Ordinal))
-                        throw new InvalidDataException("A V7 BuiltIn package .meta changed its measured statx identity or bytes: " + assetPath);
+                    if (string.IsNullOrWhiteSpace(info.name))
+                        throw new InvalidDataException("An Embedded PackageInfo has no package name for " + assetPath);
+                    string expectedAssetRoot = "Packages/" + info.name;
+                    if (!string.Equals(info.assetPath, expectedAssetRoot, StringComparison.Ordinal) ||
+                        !assetPath.StartsWith(expectedAssetRoot + "/", StringComparison.Ordinal))
+                        throw new InvalidDataException("Embedded PackageInfo assetPath is not its exact Packages/<name> root: " + assetPath);
+                    string expectedRoot = CanonicalPath(Path.Combine(projectRoot,
+                        expectedAssetRoot.Replace('/', Path.DirectorySeparatorChar)));
+                    string resolvedRoot = CanonicalPackageInfoPath(info, assetPath);
+                    if (!PathEquals(resolvedRoot, expectedRoot))
+                        throw new InvalidDataException("Embedded PackageInfo.resolvedPath is not its exact project Packages root: " + assetPath);
+                    EnsureExistingDirectoryAndAncestorsArePlain(resolvedRoot);
+                    return new V7PackageResolution(info, V7PackageResolutionKind.Embedded, projectRoot,
+                        resolvedRoot, null, null, null, null, null, null, null);
                 }
+
+                case PackageSource.BuiltIn:
+                {
+                    if (!string.Equals(info.name, BuiltInUniversalPackageName, StringComparison.Ordinal) ||
+                        !string.Equals(info.version, BuiltInUniversalPackageVersion, StringComparison.Ordinal) ||
+                        !string.Equals(info.assetPath, "Packages/" + BuiltInUniversalPackageName, StringComparison.Ordinal) ||
+                        !V7BuiltInUniversalAssetPaths.Contains(assetPath, StringComparer.Ordinal))
+                        throw new InvalidDataException("V7 BuiltIn PackageInfo is outside the exact URP 17.6.0 two-asset allowlist: " + assetPath);
+
+                    string sdkRoot = CanonicalPath(Path.Combine(EditorApplication.applicationContentsPath,
+                        "Resources/PackageManager/BuiltInPackages", BuiltInUniversalPackageName));
+                    string importedRoot = CanonicalPackageInfoPath(info, assetPath);
+                    string cacheRoot = CanonicalPath(Path.Combine(projectRoot, "Library/PackageCache"));
+                    string importedRootKind;
+                    if (PathEquals(importedRoot, sdkRoot))
+                    {
+                        importedRootKind = "sdk-root";
+                    }
+                    else
+                    {
+                        string importedParent = Path.GetDirectoryName(importedRoot);
+                        string importedName = Path.GetFileName(importedRoot);
+                        string importedPrefix = BuiltInUniversalPackageName + "@";
+                        if (string.IsNullOrEmpty(importedParent) || !PathEquals(importedParent, cacheRoot) ||
+                            !importedName.StartsWith(importedPrefix, StringComparison.Ordinal) || importedName.Length <= importedPrefix.Length)
+                            throw new InvalidDataException("BuiltIn PackageInfo.resolvedPath is neither the exact Editor SDK root nor a direct child of this project's Library/PackageCache: " + assetPath);
+                        importedRootKind = "project-package-cache";
+                    }
+
+                    EnsureExistingDirectoryAndAncestorsArePlain(sdkRoot);
+                    EnsureExistingDirectoryAndAncestorsArePlain(importedRoot);
+                    F10DiagnosticLinuxPackageJsonFile sdkPackageJson = CaptureV7PackageJson(sdkRoot);
+                    F10DiagnosticLinuxPackageJsonFile importedPackageJson = CaptureV7PackageJson(importedRoot);
+                    if (!V7PackageJsonBytesMatch(sdkPackageJson, importedPackageJson))
+                        throw new InvalidDataException("PackageCache package.json differs from the measured Editor SDK package.json.");
+                    return new V7PackageResolution(info, V7PackageResolutionKind.BuiltIn, projectRoot,
+                        null, sdkRoot, importedRoot, importedRootKind, InspectDirectory(sdkRoot).Identity,
+                        InspectDirectory(importedRoot).Identity, sdkPackageJson, importedPackageJson);
+                }
+
+                default:
+                    throw new InvalidDataException("V7 package dependencies reject PackageInfo.source " + info.source + " at " + assetPath);
             }
+        }
+
+        private static string CanonicalPackageInfoPath(PackageInfo info, string assetPath)
+        {
+            if (string.IsNullOrWhiteSpace(info.assetPath) || string.IsNullOrWhiteSpace(info.resolvedPath) ||
+                !assetPath.StartsWith(info.assetPath + "/", StringComparison.Ordinal))
+                throw new InvalidDataException("PackageInfo does not identify the exact assetPath/resolvedPath for " + assetPath);
+            return CanonicalPath(info.resolvedPath);
+        }
+
+        private static F10DiagnosticLinuxPackageJsonFile CaptureV7PackageJson(string root)
+        {
+            string path = Path.Combine(root, "package.json");
+            EnsurePlainFileAndAncestors(path);
+            F10DiagnosticLinuxFileMetadata metadata = InspectRegularFile(path);
+            string sha256 = HashFile(path);
+            if (metadata.LinkCount != 1 || !string.Equals(sha256, BuiltInUniversalPackageJsonSha256, StringComparison.Ordinal))
+                throw new InvalidDataException("URP package.json is not the exact measured SDK record or is hard-linked: " + path);
+            V7PackageJsonContent document = JsonUtility.FromJson<V7PackageJsonContent>(File.ReadAllText(path, StrictUtf8));
+            if (document == null || !string.Equals(document.name, BuiltInUniversalPackageName, StringComparison.Ordinal) ||
+                !string.Equals(document.version, BuiltInUniversalPackageVersion, StringComparison.Ordinal))
+                throw new InvalidDataException("URP package.json name/version differ from the measured SDK identity: " + path);
+            return new F10DiagnosticLinuxPackageJsonFile
+            {
+                relativePath = "package.json",
+                sha256 = sha256,
+                length = metadata.Length,
+                identity = metadata.Identity,
+                linkCount = metadata.LinkCount
+            };
+        }
+
+        private static void ValidateV7PackageJson(F10DiagnosticLinuxPackageJsonFile row, string root,
+            F10DiagnosticLinuxPackageJsonFile expected)
+        {
+            F10DiagnosticLinuxPackageJsonFile actual = CaptureV7PackageJson(root);
+            if (row == null || row.relativePath != "package.json" || row.linkCount != 1 ||
+                !IsSha256(row.sha256) || row.length < 0 || !IsPhysicalIdentity(row.identity) ||
+                !string.Equals(row.relativePath, actual.relativePath, StringComparison.Ordinal) ||
+                !string.Equals(row.sha256, actual.sha256, StringComparison.Ordinal) || row.length != actual.length ||
+                !string.Equals(row.identity, actual.identity, StringComparison.Ordinal) || row.linkCount != actual.linkCount ||
+                expected == null || !V7PackageJsonBytesMatch(row, expected))
+                throw new InvalidDataException("V7 package.json physical/hash evidence differs from the exact SDK and imported root: " + root);
+        }
+
+        private static F10DiagnosticLinuxPackageDependencyFile CaptureV7PackageFile(string root,
+            string packageAssetPath, string assetPath)
+        {
+            string relative = assetPath.Substring(packageAssetPath.Length + 1);
+            string fullPath = Path.GetFullPath(Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar)));
+            if (!IsPathEqualOrWithin(fullPath, root) || PathEquals(fullPath, root))
+                throw new InvalidDataException("A V7 BuiltIn dependency escaped its package root: " + assetPath);
+            string metaPath = fullPath + ".meta";
+            EnsurePlainFileAndAncestors(fullPath);
+            EnsurePlainFileAndAncestors(metaPath);
+            F10DiagnosticLinuxFileMetadata assetMetadata = InspectRegularFile(fullPath);
+            F10DiagnosticLinuxFileMetadata metaMetadata = InspectRegularFile(metaPath);
+            if (assetMetadata.LinkCount != 1 || metaMetadata.LinkCount != 1)
+                throw new InvalidDataException("V7 BuiltIn dependency assets and .meta files must have link count one: " + assetPath);
+            return new F10DiagnosticLinuxPackageDependencyFile
+            {
+                relativePath = relative,
+                projectRelativePath = assetPath,
+                roles = new[] { "asset-database-dependency" },
+                assetPaths = new[] { assetPath },
+                sha256 = HashFile(fullPath),
+                length = assetMetadata.Length,
+                identity = assetMetadata.Identity,
+                linkCount = assetMetadata.LinkCount,
+                metaSha256 = HashFile(metaPath),
+                metaLength = metaMetadata.Length,
+                metaIdentity = metaMetadata.Identity,
+                metaLinkCount = metaMetadata.LinkCount
+            };
+        }
+
+        private static void ValidateV7PackageFileGuid(string assetPath, string root,
+            F10DiagnosticLinuxPackageDependencyFile row)
+        {
+            string metaPath = Path.Combine(root, (row.relativePath + ".meta").Replace('/', Path.DirectorySeparatorChar));
+            string assetDatabaseGuid = AssetDatabase.AssetPathToGUID(assetPath);
+            string metaGuid = ReadV7PackageMetaGuid(metaPath);
+            if (string.IsNullOrWhiteSpace(assetDatabaseGuid) ||
+                !string.Equals(assetDatabaseGuid, metaGuid, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("AssetDatabase GUID and exact package .meta GUID disagree: " + assetPath);
+        }
+
+        internal static string ReadV7PackageMetaGuid(string metaPath)
+        {
+            EnsurePlainFileAndAncestors(metaPath);
+            string text = StrictUtf8.GetString(File.ReadAllBytes(metaPath));
+            string foundGuid = null;
+            foreach (string line in text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                const string prefix = "guid: ";
+                if (!line.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                string value = line.Substring(prefix.Length).Trim();
+                if (value.Length == 32 && value.All(character => character >= '0' && character <= '9' ||
+                    character >= 'a' && character <= 'f' || character >= 'A' && character <= 'F'))
+                {
+                    if (foundGuid != null)
+                        throw new InvalidDataException("A V7 package .meta contains more than one GUID field: " + metaPath);
+                    foundGuid = value;
+                    continue;
+                }
+                throw new InvalidDataException("A V7 package .meta GUID is malformed: " + metaPath);
+            }
+            return foundGuid ?? throw new InvalidDataException("A V7 package .meta has no GUID field: " + metaPath);
+        }
+
+        private static IDictionary<string, F10DiagnosticLinuxPackageDependencyFile> ValidateV7PackageFileRows(
+            F10DiagnosticLinuxPackageDependencyFile[] files, string root, string packageAssetPath, ISet<string> expectedPaths)
+        {
+            if (files == null || files.Length != expectedPaths.Count)
+                throw new InvalidDataException("The V7 BuiltIn package file rows do not cover their exact dependency paths.");
+            var rows = new Dictionary<string, F10DiagnosticLinuxPackageDependencyFile>(StringComparer.Ordinal);
+            foreach (F10DiagnosticLinuxPackageDependencyFile row in files)
+            {
+                string assetPath = NormalizeRelativePath(row == null ? null : row.projectRelativePath);
+                if (!expectedPaths.Contains(assetPath) || rows.ContainsKey(assetPath) ||
+                    !string.Equals(row.relativePath, assetPath.Substring(packageAssetPath.Length + 1), StringComparison.Ordinal) ||
+                    row.roles == null || !row.roles.SequenceEqual(new[] { "asset-database-dependency" }, StringComparer.Ordinal) ||
+                    row.assetPaths == null || !row.assetPaths.SequenceEqual(new[] { assetPath }, StringComparer.Ordinal) ||
+                    !IsSha256(row.sha256) || row.length < 0 || row.linkCount != 1 || !IsPhysicalIdentity(row.identity) ||
+                    !IsSha256(row.metaSha256) || row.metaLength < 0 || row.metaLinkCount != 1 || !IsPhysicalIdentity(row.metaIdentity))
+                    throw new InvalidDataException("A V7 BuiltIn file row is malformed or outside its exact dependency set: " + assetPath);
+
+                F10DiagnosticLinuxPackageDependencyFile actual = CaptureV7PackageFile(root, packageAssetPath, assetPath);
+                if (row.length != actual.length || row.linkCount != actual.linkCount ||
+                    !string.Equals(row.sha256, actual.sha256, StringComparison.Ordinal) ||
+                    !string.Equals(row.identity, actual.identity, StringComparison.Ordinal) ||
+                    row.metaLength != actual.metaLength || row.metaLinkCount != actual.metaLinkCount ||
+                    !string.Equals(row.metaSha256, actual.metaSha256, StringComparison.Ordinal) ||
+                    !string.Equals(row.metaIdentity, actual.metaIdentity, StringComparison.Ordinal))
+                    throw new InvalidDataException("A V7 BuiltIn asset/.meta changed physical identity or bytes: " + assetPath);
+                ValidateV7PackageFileGuid(assetPath, root, row);
+                rows.Add(assetPath, row);
+            }
+            return rows;
+        }
+
+        private static bool V7PackageFileBytesMatch(F10DiagnosticLinuxPackageDependencyFile first,
+            F10DiagnosticLinuxPackageDependencyFile second)
+        {
+            return first != null && second != null && first.length == second.length &&
+                first.metaLength == second.metaLength &&
+                string.Equals(first.sha256, second.sha256, StringComparison.Ordinal) &&
+                string.Equals(first.metaSha256, second.metaSha256, StringComparison.Ordinal);
+        }
+
+        private static bool V7PackageJsonBytesMatch(F10DiagnosticLinuxPackageJsonFile first,
+            F10DiagnosticLinuxPackageJsonFile second)
+        {
+            return first != null && second != null && first.relativePath == "package.json" &&
+                second.relativePath == "package.json" && first.length == second.length &&
+                first.linkCount == 1 && second.linkCount == 1 &&
+                string.Equals(first.sha256, BuiltInUniversalPackageJsonSha256, StringComparison.Ordinal) &&
+                string.Equals(second.sha256, BuiltInUniversalPackageJsonSha256, StringComparison.Ordinal) &&
+                string.Equals(first.sha256, second.sha256, StringComparison.Ordinal);
+        }
+
+        private static bool V7PackageResolutionMatches(V7PackageResolution left, V7PackageResolution right)
+        {
+            return left != null && right != null && left.Kind == right.Kind &&
+                PathEquals(left.SdkRoot, right.SdkRoot) && PathEquals(left.ImportedRoot, right.ImportedRoot) &&
+                string.Equals(left.EmbeddedRoot ?? string.Empty, right.EmbeddedRoot ?? string.Empty, StringComparison.Ordinal) &&
+                string.Equals(left.ImportedRootKind, right.ImportedRootKind, StringComparison.Ordinal) &&
+                string.Equals(left.SdkRootIdentity, right.SdkRootIdentity, StringComparison.Ordinal) &&
+                string.Equals(left.ImportedRootIdentity, right.ImportedRootIdentity, StringComparison.Ordinal) &&
+                V7PackageJsonRecordsMatch(left.SdkPackageJson, right.SdkPackageJson) &&
+                V7PackageJsonRecordsMatch(left.ImportedPackageJson, right.ImportedPackageJson);
+        }
+
+        private static bool V7PackageJsonRecordsMatch(F10DiagnosticLinuxPackageJsonFile left,
+            F10DiagnosticLinuxPackageJsonFile right)
+        {
+            if (left == null || right == null) return left == null && right == null;
+            return left.relativePath == right.relativePath && left.sha256 == right.sha256 &&
+                left.length == right.length && left.identity == right.identity && left.linkCount == right.linkCount;
+        }
+
+        private static bool IsPhysicalIdentity(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return false;
+            string[] parts = value.Split(':');
+            return parts.Length == 3 && parts.All(part => part.Length > 0 && part.All(character => character >= '0' && character <= '9')) &&
+                !string.Equals(parts[2], "0", StringComparison.Ordinal);
         }
 
         private static object PackageDependencyToJson(F10DiagnosticLinuxPackageDependency row)
         {
-            return new Dictionary<string, object>(StringComparer.Ordinal)
+            var json = new Dictionary<string, object>(StringComparer.Ordinal)
             {
                 { "packageName", row.packageName }, { "packageVersion", row.packageVersion },
                 { "packageSource", row.packageSource }, { "packageId", row.packageId ?? string.Empty },
@@ -1375,14 +1697,41 @@ namespace Luckbound.App
                 { "lockEntryUrl", row.lockEntryUrl ?? string.Empty }, { "lockEntryHash", row.lockEntryHash ?? string.Empty },
                 { "lockFileSha256", row.lockFileSha256 ?? string.Empty },
                 { "dependencyAssetPaths", row.dependencyAssetPaths },
-                { "files", row.files.Select(file => (object)new Dictionary<string, object>(StringComparer.Ordinal)
-                    {
-                        { "relativePath", file.relativePath }, { "projectRelativePath", file.projectRelativePath },
-                        { "roles", file.roles }, { "assetPaths", file.assetPaths }, { "sha256", file.sha256 },
-                        { "length", file.length }, { "identity", file.identity }, { "linkCount", file.linkCount },
-                        { "metaSha256", file.metaSha256 }, { "metaLength", file.metaLength },
-                        { "metaIdentity", file.metaIdentity }, { "metaLinkCount", file.metaLinkCount }
-                    }).ToArray() }
+                { "files", row.files.Select(PackageDependencyFileToJson).ToArray() }
+            };
+            if (row.packageJson != null) json.Add("packageJson", PackageJsonFileToJson(row.packageJson));
+            if (row.importedResolution != null)
+            {
+                json.Add("importedResolution", new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "rootKind", row.importedResolution.rootKind },
+                    { "rootAbsolutePath", row.importedResolution.rootAbsolutePath },
+                    { "rootIdentity", row.importedResolution.rootIdentity },
+                    { "packageJson", PackageJsonFileToJson(row.importedResolution.packageJson) },
+                    { "files", row.importedResolution.files.Select(PackageDependencyFileToJson).ToArray() }
+                });
+            }
+            return json;
+        }
+
+        private static object PackageJsonFileToJson(F10DiagnosticLinuxPackageJsonFile file)
+        {
+            return new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "relativePath", file.relativePath }, { "sha256", file.sha256 },
+                { "length", file.length }, { "identity", file.identity }, { "linkCount", file.linkCount }
+            };
+        }
+
+        private static object PackageDependencyFileToJson(F10DiagnosticLinuxPackageDependencyFile file)
+        {
+            return new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                { "relativePath", file.relativePath }, { "projectRelativePath", file.projectRelativePath },
+                { "roles", file.roles }, { "assetPaths", file.assetPaths }, { "sha256", file.sha256 },
+                { "length", file.length }, { "identity", file.identity }, { "linkCount", file.linkCount },
+                { "metaSha256", file.metaSha256 }, { "metaLength", file.metaLength },
+                { "metaIdentity", file.metaIdentity }, { "metaLinkCount", file.metaLinkCount }
             };
         }
 
@@ -1438,6 +1787,68 @@ namespace Luckbound.App
             internal ISet<string> AssetPaths { get; } = new SortedSet<string>(StringComparer.Ordinal);
             internal IDictionary<string, F10DiagnosticLinuxPackageDependencyFile> Files { get; } =
                 new SortedDictionary<string, F10DiagnosticLinuxPackageDependencyFile>(StringComparer.Ordinal);
+        }
+
+        private enum V7PackageResolutionKind
+        {
+            Embedded,
+            BuiltIn
+        }
+
+        private sealed class V7PackageResolution
+        {
+            internal V7PackageResolution(PackageInfo info, V7PackageResolutionKind kind, string projectRoot,
+                string embeddedRoot, string sdkRoot, string importedRoot, string importedRootKind,
+                string sdkRootIdentity, string importedRootIdentity,
+                F10DiagnosticLinuxPackageJsonFile sdkPackageJson,
+                F10DiagnosticLinuxPackageJsonFile importedPackageJson)
+            {
+                Info = info;
+                Kind = kind;
+                ProjectRoot = projectRoot;
+                EmbeddedRoot = embeddedRoot;
+                SdkRoot = sdkRoot;
+                ImportedRoot = importedRoot;
+                ImportedRootKind = importedRootKind;
+                SdkRootIdentity = sdkRootIdentity;
+                ImportedRootIdentity = importedRootIdentity;
+                SdkPackageJson = sdkPackageJson;
+                ImportedPackageJson = importedPackageJson;
+            }
+
+            internal PackageInfo Info { get; }
+            internal V7PackageResolutionKind Kind { get; }
+            internal string ProjectRoot { get; }
+            internal string EmbeddedRoot { get; }
+            internal string SdkRoot { get; }
+            internal string ImportedRoot { get; }
+            internal string ImportedRootKind { get; }
+            internal string SdkRootIdentity { get; }
+            internal string ImportedRootIdentity { get; }
+            internal F10DiagnosticLinuxPackageJsonFile SdkPackageJson { get; }
+            internal F10DiagnosticLinuxPackageJsonFile ImportedPackageJson { get; }
+        }
+
+        private sealed class V7LinuxPackageDependencyGroup
+        {
+            internal V7LinuxPackageDependencyGroup(V7PackageResolution resolution)
+            {
+                Resolution = resolution;
+            }
+
+            internal V7PackageResolution Resolution { get; }
+            internal ISet<string> AssetPaths { get; } = new SortedSet<string>(StringComparer.Ordinal);
+            internal IDictionary<string, F10DiagnosticLinuxPackageDependencyFile> Files { get; } =
+                new SortedDictionary<string, F10DiagnosticLinuxPackageDependencyFile>(StringComparer.Ordinal);
+            internal IDictionary<string, F10DiagnosticLinuxPackageDependencyFile> ImportedFiles { get; } =
+                new SortedDictionary<string, F10DiagnosticLinuxPackageDependencyFile>(StringComparer.Ordinal);
+        }
+
+        [Serializable]
+        private sealed class V7PackageJsonContent
+        {
+            public string name;
+            public string version;
         }
 
         private static IDictionary<string, F10DiagnosticLinuxInventoryFile> ValidateInventoryShape(
