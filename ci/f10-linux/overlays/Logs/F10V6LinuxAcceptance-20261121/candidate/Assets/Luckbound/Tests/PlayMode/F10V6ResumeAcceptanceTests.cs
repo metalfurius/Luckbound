@@ -749,6 +749,9 @@ namespace Luckbound.Tests.PlayMode
             RoomLifetimeScope scope = context.Runner.Composition.RoomTransitions.ActiveScope;
             F10GuardianRuntimeCoordinator coordinator = null;
             CustodianBoss2D boss = null;
+            double observationStart = Time.realtimeSinceStartupAsDouble;
+            double nextObservation = observationStart;
+            int observations = 0, facingTurnInputs = 0;
             double setupDeadline = Time.realtimeSinceStartupAsDouble + 60d;
             for (int frame = 0; frame < 3600 && Time.realtimeSinceStartupAsDouble < setupDeadline; frame++)
             {
@@ -762,8 +765,15 @@ namespace Luckbound.Tests.PlayMode
                 {
                     RoomEncounterActorBinding[] bindings = coordinator.Runtime.RegisteredBindings.ToArray();
                     boss = bindings.SingleOrDefault(binding => binding.CustodianBoss != null)?.CustodianBoss;
-                    if (boss != null) break;
+                    if (boss != null)
+                    {
+                        MaybeReportGuardian(context, coordinator, boss, "setup", frame, facingTurnInputs,
+                            observationStart, ref nextObservation, ref observations);
+                        break;
+                    }
                 }
+                MaybeReportGuardian(context, coordinator, boss, "setup", frame, facingTurnInputs,
+                    observationStart, ref nextObservation, ref observations);
             }
             Assert.That(coordinator, Is.Not.Null);
             Assert.That(coordinator.RuntimeStatus, Is.EqualTo(RoomEncounterRuntimeStatus.Armed));
@@ -781,6 +791,8 @@ namespace Luckbound.Tests.PlayMode
                 yield return null;
                 if (boss != null) physicallyDefeated |= boss.IsDead && boss.CurrentHealth == 0 && boss.MeleeImpactCount > 0;
                 if (CurrentNode(context) != GuardianNode) break;
+                MaybeReportGuardian(context, coordinator, boss, "combat", frame, facingTurnInputs,
+                    observationStart, ref nextObservation, ref observations);
                 if (coordinator.RuntimeStatus != RoomEncounterRuntimeStatus.Armed || boss == null)
                 {
                     stalledFrames = 0;
@@ -794,7 +806,8 @@ namespace Luckbound.Tests.PlayMode
                 }
                 stalledFrames = 0;
                 lastTick = tick;
-                Assert.That(context.Player.IsDead, Is.False, "The player died during Custodian combat.");
+                Assert.That(context.Player.IsDead, Is.False, "The player died during Custodian combat." +
+                    (context.Player.IsDead ? " " + DescribeGuardianState(context, coordinator, boss) : string.Empty));
                 receivedHits = boss.SuccessfulPlayerHitCount;
                 if (boss.IsDead) continue;
                 float dx = boss.transform.position.x - context.Player.transform.position.x;
@@ -814,6 +827,11 @@ namespace Luckbound.Tests.PlayMode
                 }
                 float move = tick < dodgeUntil ? (dx >= 0f ? -1f : 1f) :
                     Mathf.Abs(dx) > 1.4f ? (dx > 0f ? 1f : -1f) : 0f;
+                if (tick >= dodgeUntil && move == 0f && context.Player.FacingDirection * dx < 0f)
+                {
+                    move = dx > 0f ? 1f : -1f;
+                    facingTurnInputs++;
+                }
                 SetKey(context, Key.A, move < 0f);
                 SetKey(context, Key.D, move > 0f);
                 SetKey(context, Key.Space, tick < jumpUntil);
@@ -838,7 +856,43 @@ namespace Luckbound.Tests.PlayMode
                 "Custodian must die from a real player combat impact; no victory may be forced.");
             Assert.That(context.Player.IsDead, Is.False);
             Assert.That(jumpInputs, Is.GreaterThan(0), "The Custodian fight must include real jump input.");
-            TestContext.WriteLine("Custodian physical result: jump inputs=" + jumpInputs + "; successful hits received=" + receivedHits + ".");
+            TestContext.WriteLine("Custodian physical result: jump inputs=" + jumpInputs + "; successful hits received=" + receivedHits + "; facing turn inputs=" + facingTurnInputs + ".");
+        }
+
+        private static void MaybeReportGuardian(RouteContext context, F10GuardianRuntimeCoordinator coordinator,
+            CustodianBoss2D boss, string stage, int frame, int facingTurnInputs, double started,
+            ref double next, ref int count)
+        {
+            double now = Time.realtimeSinceStartupAsDouble;
+            if (count >= 16 || now < next) return;
+            count++;
+            next = now + 8d;
+            TestContext.WriteLine("Guardian periodic: sample=" + count + "; stage=" + stage + "; frame=" + frame +
+                "; elapsed=" + (now - started) + "; facingTurnInputs=" + facingTurnInputs + "; " +
+                DescribeGuardianState(context, coordinator, boss));
+        }
+
+        private static string DescribeGuardianState(RouteContext context, F10GuardianRuntimeCoordinator coordinator,
+            CustodianBoss2D boss)
+        {
+            try
+            {
+                string state = "runtime=" + (coordinator == null ? "<none>" : coordinator.RuntimeStatus.ToString()) +
+                    "; playerTick=" + context.Player.SimulationTick + "; playerHP=" + context.Player.CurrentHealth +
+                    "; playerPosition=" + context.Player.transform.position.ToString("F3") +
+                    "; playerFacing=" + context.Player.FacingDirection + "; grounded=" + context.Player.IsGrounded +
+                    "; dodgeReady=" + context.Player.IsDodgeReady + "; potions=" + context.Player.HealthPotionCharges +
+                    "; commandMove=" + context.Player.LastConsumedCommand.MoveX +
+                    "; commandPressed=" + context.Player.LastConsumedCommand.Pressed;
+                if (boss == null) return state + "; boss=<none>";
+                return state + "; bossHP=" + boss.CurrentHealth + "; bossState=" + boss.State +
+                    "; bossPhase=" + boss.Phase + "; bossPosition=" + boss.transform.position.ToString("F3") +
+                    "; meleeImpacts=" + boss.MeleeImpactCount + "; playerHitsReceived=" + boss.SuccessfulPlayerHitCount;
+            }
+            catch (Exception exception)
+            {
+                return "diagnosticUnavailable=" + exception.GetType().Name;
+            }
         }
 
         private static IEnumerator ExtractPhysically(RouteContext context, F10V6ResumeTestReceipt receipt)
