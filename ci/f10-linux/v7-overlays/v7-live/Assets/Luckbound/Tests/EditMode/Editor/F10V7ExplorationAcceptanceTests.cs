@@ -129,6 +129,7 @@ namespace Luckbound.Tests.Editor
 
         private static IEnumerator RunPrefix(PrefixContext context)
         {
+            Stopwatch prefixPhaseClock = Stopwatch.StartNew();
             Assert.That(Application.isPlaying, Is.True, "The test must have entered Play Mode before creating fixtures.");
             Assert.That(ApplicationBootstrapper.Instance, Is.Null,
                 "The V7 opener requires an isolated Editor process with no existing App owner.");
@@ -260,13 +261,17 @@ namespace Luckbound.Tests.Editor
                 "; catalogSha256=" + receipt.Catalog.Pin.CatalogSha256 +
                 "; primarySha256=" + openedPrimary.Sha256 + ".");
 
+            TracePrefixPhase("opening-complete", prefixPhaseClock, context);
             yield return CompleteTutorial(context);
+            TracePrefixPhase("tutorial-complete", prefixPhaseClock, context);
             AssertNode(context, C1NodeId, "Tutorial physical interaction");
             AssertPlayerIdentity(context);
             AssertActiveRoom(context, C1NodeId, C1TemplateId);
             CaptureC1PrePaymentBaseline(context);
             yield return ClearC1WithRealInput(context);
+            TracePrefixPhase("c1-input-complete", prefixPhaseClock, context);
             yield return WaitForE1PaymentSettlement(context);
+            TracePrefixPhase("e1-payment-settled", prefixPhaseClock, context);
 
             AssertNode(context, E1NodeId, "Normal C1 payment and E1 activation");
             AssertPlayerIdentity(context);
@@ -277,6 +282,7 @@ namespace Luckbound.Tests.Editor
             context.SettledPrimarySha256 = settledPrimary.Sha256;
 
             ScopeActorAbsenceAtE1(context);
+            TracePrefixPhase("e1-idle-start", prefixPhaseClock, context);
             int observedIdleFrames = 0;
             for (int frame = 0; frame < 120 &&
                 Time.realtimeSinceStartupAsDouble < context.OuterDeadline; frame++)
@@ -289,6 +295,7 @@ namespace Luckbound.Tests.Editor
                 AssertV6WriteFence(context.Opening.App);
                 AssertNoPendingPublicMutation(context.Opening.App, context.Runner);
             }
+            TracePrefixPhase("e1-idle-end", prefixPhaseClock, context);
             Assert.That(observedIdleFrames, Is.EqualTo(120),
                 "The E1 idle stability observation must include all 120 requested frames within the existing outer budget.");
 
@@ -308,6 +315,14 @@ namespace Luckbound.Tests.Editor
                 "; C1 renownDelta=" + context.ExpectedReward.RenownDelta +
                 "; C1 newClaims=" + string.Join(",", context.ExpectedReward.ClaimIds) + ".");
             TestContext.WriteLine("Actor identity limit: runtime ActorId values are unique and match the verified plan's spawn count; public actor surfaces do not expose the App-owned spawnKey-to-ActorId binding.");
+        }
+
+        private static void TracePrefixPhase(string phase, Stopwatch clock, PrefixContext context)
+        {
+            TestContext.WriteLine("V7 prefix timing: phase=" + phase +
+                "; wall=" + clock.Elapsed.TotalSeconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture) +
+                "s; remaining=" + (context.OuterDeadline - Time.realtimeSinceStartupAsDouble)
+                    .ToString("F3", System.Globalization.CultureInfo.InvariantCulture) + "s.");
         }
 
         private static IEnumerator RunE1ReopenSequence(PrefixContext context)

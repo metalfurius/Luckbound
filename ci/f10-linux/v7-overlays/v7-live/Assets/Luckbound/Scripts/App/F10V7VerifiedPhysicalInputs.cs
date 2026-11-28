@@ -40,6 +40,8 @@ namespace Luckbound.App
         private const string PreflightReceiptRelativePath = "Logs/F10DisposableArt-20261116/copy-preflight-receipt.json";
         private const string ExpectedUnityVersion = "6000.6.7f1";
         private const string ExpectedLinuxUnityVersion = "6000.6.10f1";
+        private const long MaxVerifyAndLoadTelemetryInvocations = 128;
+        private static long _verifyAndLoadTelemetryInvocationCount;
         private static readonly string[] UnityWriteRoots =
         {
             "Assets", "Packages", "ProjectSettings", "Library", "Temp", "UserSettings", "Logs"
@@ -144,6 +146,21 @@ namespace Luckbound.App
         public static F10V7VerifiedPhysicalInputs VerifyAndLoad(string projectRoot,
             string revisionId, string expectedManifestSha256)
         {
+            long telemetryId = System.Threading.Interlocked.Increment(ref _verifyAndLoadTelemetryInvocationCount);
+            bool measureTelemetry = telemetryId <= MaxVerifyAndLoadTelemetryInvocations;
+            System.Diagnostics.Stopwatch totalStopwatch = measureTelemetry
+                ? System.Diagnostics.Stopwatch.StartNew()
+                : null;
+            long phaseStartedAt = measureTelemetry ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            long workspaceCopyTicks = 0;
+            long bundleIntegrityTicks = 0;
+            long descriptorDependencySnapshotTicks = 0;
+            long assetsTicks = 0;
+            int activePhase = 0;
+            bool succeeded = false;
+
+            try
+            {
             if (string.IsNullOrWhiteSpace(projectRoot))
                 throw new ArgumentException("Project root is required.", nameof(projectRoot));
             string root = CanonicalPath(projectRoot);
@@ -151,6 +168,14 @@ namespace Luckbound.App
             string bundleDirectory = ResolveBundleDirectory(root, revisionId);
             if (!IsLowerSha256(expectedManifestSha256))
                 throw new InvalidDataException("A pinned lowercase SHA-256 for bundle-manifest.json is required.");
+
+            if (measureTelemetry)
+            {
+                long phaseEndedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                workspaceCopyTicks = phaseEndedAt - phaseStartedAt;
+                phaseStartedAt = phaseEndedAt;
+                activePhase = 1;
+            }
 
             BundleManifestData manifest;
             byte[] manifestBytes;
@@ -179,6 +204,14 @@ namespace Luckbound.App
                 VerifyLinuxBundlePackageDependencies(manifest);
             }
 
+            if (measureTelemetry)
+            {
+                long phaseEndedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                bundleIntegrityTicks = phaseEndedAt - phaseStartedAt;
+                phaseStartedAt = phaseEndedAt;
+                activePhase = 2;
+            }
+
             F10PhysicalDescriptor descriptor = ReadPhysicalDescriptor(bundleDirectory, manifest,
                 out string descriptorPayloadSha256, out string descriptorJson);
             ValidatePhysicalDescriptor(descriptor, manifest);
@@ -187,6 +220,14 @@ namespace Luckbound.App
                 "Assets/Luckbound/Editor/F10TechnicalPhysicalDescriptorExporter.cs", "assembly-source");
             string exporterMetaSha256 = RequirePayloadSha256(manifest,
                 "Assets/Luckbound/Editor/F10TechnicalPhysicalDescriptorExporter.cs.meta", "assembly-source-meta");
+
+            if (measureTelemetry)
+            {
+                long phaseEndedAt = System.Diagnostics.Stopwatch.GetTimestamp();
+                descriptorDependencySnapshotTicks = phaseEndedAt - phaseStartedAt;
+                phaseStartedAt = phaseEndedAt;
+                activePhase = 3;
+            }
 
             var assetRows = new Dictionary<string, AssetReference>(StringComparer.Ordinal);
             foreach (string path in RequiredSourcePaths().Concat(RequiredPrefabPaths(descriptor)).Distinct(StringComparer.Ordinal))
@@ -199,13 +240,51 @@ namespace Luckbound.App
                     row.assetPath, row.guid, row.assetSha256, row.metaSha256))
                 .OrderBy(row => row.AssetPath, StringComparer.Ordinal).ToArray();
 
-            return new F10V7VerifiedPhysicalInputs(copy, root, bundleDirectory, revisionId,
+            F10V7VerifiedPhysicalInputs verified = new F10V7VerifiedPhysicalInputs(copy, root, bundleDirectory, revisionId,
                 expectedManifestSha256, descriptorPayloadSha256, manifestJson, descriptorJson,
                 closure, assetRows.Values.OrderBy(row => row.AssetPath, StringComparer.Ordinal).ToArray(),
                 sourceRows, prefabRows,
                 descriptor.missingPhysicalDependencies.Where(row => row != null)
                     .Select(row => row.dependencyId).OrderBy(id => id, StringComparer.Ordinal).ToArray(),
                 descriptor.installable, manifest.installable, exporterSourceSha256, exporterMetaSha256);
+            if (measureTelemetry)
+            {
+                assetsTicks = System.Diagnostics.Stopwatch.GetTimestamp() - phaseStartedAt;
+                activePhase = 4;
+            }
+            succeeded = true;
+            return verified;
+            }
+            finally
+            {
+                if (measureTelemetry)
+                {
+                    if (!succeeded)
+                    {
+                        long activePhaseTicks = System.Diagnostics.Stopwatch.GetTimestamp() - phaseStartedAt;
+                        switch (activePhase)
+                        {
+                            case 0: workspaceCopyTicks = activePhaseTicks; break;
+                            case 1: bundleIntegrityTicks = activePhaseTicks; break;
+                            case 2: descriptorDependencySnapshotTicks = activePhaseTicks; break;
+                            case 3: assetsTicks = activePhaseTicks; break;
+                        }
+                    }
+                    totalStopwatch.Stop();
+                    try
+                    {
+                        UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log,
+                            UnityEngine.LogOption.NoStacktrace, null, "{0}", string.Format(CultureInfo.InvariantCulture,
+                            "F10V7.VerifyAndLoad id={0} outcome={1} totalTicks={2} frequency={3} workspaceCopyTicks={4} bundleIntegrityTicks={5} descriptorDependencySnapshotTicks={6} assetsTicks={7}",
+                            telemetryId, succeeded ? "success" : "failure", totalStopwatch.ElapsedTicks,
+                            System.Diagnostics.Stopwatch.Frequency, workspaceCopyTicks,
+                            bundleIntegrityTicks, descriptorDependencySnapshotTicks, assetsTicks));
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
         }
 
         /// <summary>Compatibility facade; validation and its false eligibility result live here only.</summary>
