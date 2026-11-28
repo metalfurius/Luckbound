@@ -375,6 +375,7 @@ namespace Luckbound.Tests.PlayMode
             long attackUntil = -1, dodgeUntil = -1, potionUntil = -1, jumpUntil = -1, lastJump = -1000;
             long combatTick = -1;
             int stalledFrames = 0, stalledMotionFrames = 0;
+            int facingTurnInputs = 0;
             float previousX = context.Player.transform.position.x;
             double observationStart = Time.realtimeSinceStartupAsDouble;
             double nextObservation = observationStart;
@@ -397,6 +398,7 @@ namespace Luckbound.Tests.PlayMode
                         "; elapsed=" + (Time.realtimeSinceStartupAsDouble - observationStart) +
                         "; tick=" + context.Player.SimulationTick + "; position=" + context.Player.transform.position.ToString("F3") +
                         "; health=" + context.Player.CurrentHealth + "; grounded=" + context.Player.IsGrounded +
+                        "; facing=" + context.Player.FacingDirection + "; facingTurnInputs=" + facingTurnInputs +
                         "; commandMove=" + context.Player.LastConsumedCommand.MoveX +
                         "; commandPressed=" + context.Player.LastConsumedCommand.Pressed +
                         "; attackInputs=" + evidence.AttackInputs + "; keyboardEnabled=" + context.Keyboard.enabled +
@@ -505,6 +507,14 @@ namespace Luckbound.Tests.PlayMode
                 }
                 float move = target == null ? 0f : tick < dodgeUntil ? (dx >= 0f ? -1f : 1f) :
                     Mathf.Abs(dx) > 1.35f ? (dx > 0f ? 1f : -1f) : 0f;
+                bool turnTowardTarget = target != null && tick >= dodgeUntil && move == 0f &&
+                    (dx > 0f && context.Player.FacingDirection < 0f ||
+                     dx < 0f && context.Player.FacingDirection > 0f);
+                if (turnTowardTarget)
+                {
+                    move = dx > 0f ? 1f : -1f;
+                    facingTurnInputs++;
+                }
                 stalledMotionFrames = move != 0f && context.Player.IsGrounded &&
                     Mathf.Abs(context.Player.transform.position.x - previousX) < 0.02f
                     ? stalledMotionFrames + 1 : 0;
