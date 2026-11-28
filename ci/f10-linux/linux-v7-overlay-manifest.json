@@ -320,6 +320,18 @@
       "source": "v7-live/Assets/Luckbound/Tests/EditMode/Editor/F10V7PrefixAcceptanceTests.cs.meta",
       "sha256": "5ce6c2859694abe9b93c884fb5ca8279bc0c125a3d4279281ddd487e16f6bec8",
       "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/ApplicationBootstrapper.V7TutorialAdvance.cs",
+      "source": "v7-live/Assets/Luckbound/Scripts/App/ApplicationBootstrapper.V7TutorialAdvance.cs",
+      "sha256": "6f7823a466ae4236b86f38bad0cf475d0b5a87097567a1856e7aedd58f99ba30",
+      "preimageSha256": "aa09c71461d3747ebe4cd136afcf0092aed5066182a54429ffb5626fbd309576"
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/F10TutorialAdvanceCoordinator.cs",
+      "source": "v7-live/Assets/Luckbound/Scripts/App/F10TutorialAdvanceCoordinator.cs",
+      "sha256": "25bcc9792fa3debfe424d8613af7c71bddaaec22456eda265d58ee8b31b4917d",
+      "preimageSha256": "c536ef95e60e288526cd208b0c087ea17a6c7e453a2a640376a25d6deb2b77d7"
     }
   ],
   "deletions": [
