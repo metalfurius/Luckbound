@@ -431,7 +431,7 @@ namespace Luckbound.App
                     !contact.Pickup.IsPendingContactCurrent(contact))
                     return FailF10V7Exploration("Only the exact live sensor contact retained by this E1 owner can enter the V7 cache transaction.", out error);
 
-                GameObject cachePrefab = PrefabUtility.GetCorrespondingObjectFromSource(contact.Pickup.gameObject);
+                GameObject cachePrefab = coordinator.RetainedInactiveCachePrefab;
                 if (!TryValidateF10V7ExplorationAttachment(owner, cachePrefab,
                         out F10V7SessionInitializationBinding binding,
                         out ExpeditionReadinessCompositionView view,
@@ -455,7 +455,7 @@ namespace Luckbound.App
                     !ReferenceEquals(contact.PlayerCollider.attachedRigidbody, view.PlayerMotor.GetComponent<Rigidbody2D>()) ||
                     !ReferenceEquals(contact.Pickup.transform.parent, contact.Scope.transform) ||
                     contact.Marker == null || contact.Marker.GetComponentsInChildren<Collider2D>(true).Length != 0 ||
-                    !ReferenceEquals(PrefabUtility.GetCorrespondingObjectFromSource(contact.Pickup.gameObject),
+                    !ReferenceEquals(cachePrefab,
                         binding.VerifiedPhysicalInputs.RequireAsset(F10V7ExplorationCachePrefabPath).Asset) ||
                     !ReferenceEquals(_expeditionSimulationPauseLeaseProviderOwner, owner) ||
                     _expeditionSimulationPauseLeaseProvider == null)

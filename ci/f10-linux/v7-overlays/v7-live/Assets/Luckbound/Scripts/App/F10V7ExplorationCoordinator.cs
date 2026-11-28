@@ -48,6 +48,7 @@ namespace Luckbound.App
         internal ExpeditionEncounterAdvanceOutcome LastOutcome => _lastOutcome;
         internal RoomEncounterRuntimeContext Context => _context;
         internal F10V7ExplorationGoldCacheBinding2D CacheBinding => _cache;
+        internal GameObject RetainedInactiveCachePrefab => _cachePrefab;
 
         internal static F10V7ExplorationCoordinator AttachV7(ApplicationBootstrapper application,
             ExpeditionGameplayComposition composition, GameObject verifiedInactiveCachePrefab)
