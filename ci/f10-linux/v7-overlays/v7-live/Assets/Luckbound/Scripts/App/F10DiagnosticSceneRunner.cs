@@ -27,6 +27,7 @@ namespace Luckbound.App
         private F10TechnicalEncounterPlanProvider _encounterProvider;
         private F10C1RuntimeCoordinator _c1Encounter;
         private F10ExplorationAdvanceCoordinator _explorationAdvance;
+        private F10V7ExplorationCoordinator _v7Exploration;
         private F10GuardianRuntimeCoordinator _guardianEncounter;
         private bool _c1AttachAttempted;
         private string _c1AttachError = string.Empty;
@@ -59,6 +60,10 @@ namespace Luckbound.App
         private bool _startEntered;
         private bool _v7EntryAttempted;
         private bool _v7SessionStarted;
+        private bool _v7ExplorationAttachAttempted;
+        private string _v7ExplorationAttachError = string.Empty;
+        private bool _v7ExplorationRetryInFlight;
+        private bool _v7ResumeStoppedAtGuardian;
 
         private const string ExplorationNodeId = "sample.patio.exploration";
         private const string ExtractionNodeId = "sample.safe_extraction";
@@ -66,6 +71,13 @@ namespace Luckbound.App
         public string LastError { get; private set; } = string.Empty;
         public ExpeditionGameplayComposition Composition { get; private set; }
         public GameObject GoldCachePrefab => _technicalGoldCachePrefab;
+        public bool IsV7ExplorationOperationInFlight =>
+            _v7Exploration != null && _v7Exploration.IsInFlight;
+        public bool HasPendingV7ExplorationOperation =>
+            _v7Exploration != null && _v7Exploration.HasPending;
+        public string V7ExplorationError => _v7Exploration == null
+            ? _v7ExplorationAttachError
+            : _v7Exploration.Error;
 
         /// <summary>Called only by the diagnostic scene generator before entering Play Mode.</summary>
         public void ConfigureForEditor(GameObject player, ExpeditionRoomPrefabEntry[] rooms, GameObject goldCache)
@@ -156,11 +168,37 @@ namespace Luckbound.App
                 published = true;
                 try
                 {
-                    _tutorialAdvance = F10TutorialAdvanceCoordinator.AttachV7(application, Composition);
+                    string restoredNodeId = application.ActiveExpedition == null
+                        ? string.Empty
+                        : application.ActiveExpedition.currentNodeId;
+                    if (string.Equals(restoredNodeId, F10V7TutorialAdvanceCandidate.TutorialNodeId,
+                            StringComparison.Ordinal))
+                    {
+                        _tutorialAdvance = F10TutorialAdvanceCoordinator.AttachV7(application, Composition);
+                    }
+                    else if (string.Equals(restoredNodeId, ExplorationNodeId, StringComparison.Ordinal))
+                    {
+                        if (!IsExactV7E1ActivationCurrent())
+                            throw new InvalidOperationException("The restored E1 cursor is not the exact admitted room activation.");
+                        AttachV7ExplorationOwner();
+                        if (_v7Exploration == null)
+                            throw new InvalidOperationException(_v7ExplorationAttachError.Length == 0
+                                ? "The exact V7 E1 owner did not attach."
+                                : _v7ExplorationAttachError);
+                    }
+                    else if (string.Equals(restoredNodeId,
+                                 F10TechnicalEncounterPlanProvider.GuardianNodeId, StringComparison.Ordinal))
+                    {
+                        if (!IsExactV7GuardianEntryCurrent())
+                            throw new InvalidOperationException("The restored Guardian cursor is not the exact admitted room entry.");
+                        // The E1 acceptance stops at the durable Guardian entry. It does not
+                        // attach the legacy Guardian combat or extraction owners.
+                        _v7ResumeStoppedAtGuardian = true;
+                    }
                 }
                 catch (Exception exception)
                 {
-                    LastError = "V7 was published, but its exact tutorial owner could not attach: " + exception.Message;
+                    LastError = "V7 was published, but its exact restored-cursor owner could not attach: " + exception.Message;
                 }
 
                 enabled = true;
@@ -236,7 +274,7 @@ namespace Luckbound.App
         private void OnDestroy()
         {
             CleanupOwnedObjects();
-            CleanupApplicationIfOwned(_ownedApplication);
+            CleanupApplicationIfOwned(_ownedApplication, _v7SessionStarted);
             _ownedApplication = null;
         }
 
@@ -264,8 +302,22 @@ namespace Luckbound.App
                     !string.Equals(Composition.RoomTransitions.CurrentNodeId,
                         F10V7TutorialAdvanceCandidate.TutorialNodeId, StringComparison.Ordinal))
                 {
+                    if (IsCurrentNode(F10TechnicalEncounterPlanProvider.GuardianNodeId) &&
+                        _v7Exploration != null && (_v7Exploration.HasPending || _v7Exploration.IsInFlight))
+                    {
+                        // Keep the same composition-lived owner available for explicit closure retry.
+                        // This UI observation never starts/repeats a write from Update.
+                        _tutorialRetry.gameObject.SetActive(_v7Exploration.HasPending &&
+                            !_v7Exploration.IsInFlight && !_v7ExplorationRetryInFlight);
+                        _tutorialStatus.text = _v7Exploration.IsInFlight
+                            ? "Entrada al Guardian activa: cerrando la operacion E1..."
+                            : "Entrada al Guardian activa: cierre E1 pendiente. " + _v7Exploration.Error;
+                        return;
+                    }
                     _tutorialRetry.gameObject.SetActive(false);
-                    _tutorialStatus.text = "La ruta técnica V7 se detiene después del combate C1 → E1.";
+                    _tutorialStatus.text = _v7ResumeStoppedAtGuardian && IsCurrentNode(F10TechnicalEncounterPlanProvider.GuardianNodeId)
+                        ? "Reanudado en la entrada del Guardián · la aceptación E1 se detiene aquí"
+                        : "La ruta técnica V7 se detiene después del combate C1 → E1.";
                     return;
                 }
                 if (_tutorialAdvance == null)
@@ -376,8 +428,31 @@ namespace Luckbound.App
                     await StartC1RoomAdvanceAsync();
                 return;
             }
-            if (_v7SessionStarted && IsCurrentNode(ExplorationNodeId))
+            if (_v7SessionStarted && (IsCurrentNode(ExplorationNodeId) ||
+                (IsCurrentNode(F10TechnicalEncounterPlanProvider.GuardianNodeId) &&
+                    _v7Exploration != null && _v7Exploration.HasPending)))
             {
+                if (_v7Exploration != null)
+                {
+                    if (_v7ExplorationRetryInFlight || _v7Exploration.IsInFlight) return;
+                    _v7ExplorationRetryInFlight = true;
+                    try { await _v7Exploration.RetryAsync(); }
+                    catch (Exception exception)
+                    {
+                        if (this != null) _v7ExplorationAttachError = exception.Message;
+                    }
+                    finally
+                    {
+                        if (this != null) _v7ExplorationRetryInFlight = false;
+                    }
+                    return;
+                }
+                if (_v7ExplorationAttachAttempted && !string.IsNullOrEmpty(_v7ExplorationAttachError))
+                {
+                    _v7ExplorationAttachAttempted = false;
+                    _v7ExplorationAttachError = string.Empty;
+                    return;
+                }
                 if (_c1RoomAdvancePending && !_c1RoomAdvanceInFlight)
                     await RetryPendingV7C1RoomAdvanceAsync();
                 return;
@@ -512,6 +587,9 @@ namespace Luckbound.App
             bool exactE1 = IsExactV7E1ActivationCurrent();
             bool paymentInFlight = _c1RoomAdvanceInFlight;
             bool pendingPayment = _c1RoomAdvancePending;
+            if (exactE1 && !paymentInFlight && !pendingPayment)
+                AttachV7ExplorationOwner();
+
             _tutorialRetry.gameObject.SetActive(pendingPayment && !paymentInFlight);
             if (paymentInFlight)
                 _tutorialStatus.text = exactE1
@@ -519,10 +597,107 @@ namespace Luckbound.App
                     : "El pago C1 V7 sigue en curso…";
             else if (pendingPayment)
                 _tutorialStatus.text = "Pago C1 V7 pendiente · " + _c1RoomAdvanceMessage;
+            else if (_v7Exploration == null && !string.IsNullOrEmpty(_v7ExplorationAttachError))
+            {
+                _tutorialRetry.gameObject.SetActive(true);
+                _tutorialStatus.text = "NO SE PUDO PREPARAR EL PROPIETARIO V7 DE E1 · " + _v7ExplorationAttachError;
+            }
+            else if (_v7Exploration != null && _v7Exploration.IsInFlight)
+            {
+                _tutorialRetry.gameObject.SetActive(false);
+                _tutorialStatus.text = "Resolviendo la operación V7 exacta de E1…";
+            }
+            else if (_v7Exploration != null && _v7Exploration.HasPending)
+            {
+                _tutorialRetry.gameObject.SetActive(true);
+                _tutorialStatus.text = "Operación V7 de E1 pendiente · " + _v7Exploration.Error;
+            }
+            else if (_v7Exploration != null && _v7Exploration.Persisted)
+            {
+                _tutorialRetry.gameObject.SetActive(false);
+                _tutorialStatus.text = "Operación V7 de E1 confirmada · salida disponible";
+            }
+            else if (_v7Exploration != null)
+            {
+                _tutorialRetry.gameObject.SetActive(false);
+                _tutorialStatus.text = "Exploración E1 V7 activa · alcanza la salida por el recorrido";
+            }
             else if (_c1RoomAdvanceCompleted && exactE1)
+            {
+                _tutorialRetry.gameObject.SetActive(false);
                 _tutorialStatus.text = "Pago físico C1 confirmado · E1 activo";
+            }
             else
                 _tutorialStatus.text = "Esperando la confirmación final del pago y la activación exacta de E1";
+        }
+
+        private void AttachV7ExplorationOwner()
+        {
+            if (_v7Exploration != null || _v7ExplorationAttachAttempted ||
+                _ownedApplication == null || Composition == null || !IsExactV7E1ActivationCurrent())
+                return;
+
+            _v7ExplorationAttachAttempted = true;
+            try
+            {
+                _v7Exploration = F10V7ExplorationCoordinator.AttachV7(
+                    _ownedApplication, Composition, _technicalGoldCachePrefab);
+                if (_v7Exploration == null)
+                    throw new InvalidOperationException("The V7 E1 owner returned no coordinator.");
+                _v7ExplorationAttachError = string.Empty;
+            }
+            catch (Exception exception)
+            {
+                _v7ExplorationAttachError = exception.Message;
+            }
+        }
+
+        private bool IsExactV7GuardianEntryCurrent()
+        {
+            ApplicationBootstrapper application = _ownedApplication;
+            ExpeditionGameplayComposition composition = Composition;
+            ExpeditionRunConfiguration run = application == null ? null : application.ActiveRun;
+            ExpeditionSaveData saved = application == null ? null : application.ActiveExpedition;
+            ExpeditionRoomTransitionController transitions = composition == null ? null : composition.RoomTransitions;
+            ExpeditionReadinessCompositionView readiness = composition == null
+                ? null : composition.CaptureReadinessCompositionView();
+            ExpeditionSessionReadinessRegistration registration = readiness == null
+                ? null : readiness.ReadinessRegistration;
+            ExpeditionRoomActivationRegistration activation = registration == null
+                ? null : registration.CurrentActivation;
+            ApplicationBootstrapper.F10V7SessionInitializationBinding binding = composition == null
+                ? null : composition.CaptureV7InitializationBinding();
+            return _v7SessionStarted && application != null && composition != null &&
+                run != null && run.Route != null && saved != null && transitions != null &&
+                readiness != null &&
+                ReferenceEquals(ApplicationBootstrapper.Instance, application) && binding != null &&
+                binding.IsCurrentFor(application, composition) && composition.isActiveAndEnabled &&
+                composition.IsReady && readiness.IsReady &&
+                ReferenceEquals(readiness.Application, application) &&
+                ReferenceEquals(readiness.Owner, composition) && ReferenceEquals(readiness.Run, run) &&
+                registration != null && !registration.IsDisposed && registration.IsOwnerActive &&
+                ReferenceEquals(registration.Owner, composition) && activation != null &&
+                activation.State == ExpeditionRoomActivationState.Bound &&
+                ReferenceEquals(activation.Scope, transitions.ActiveScope) &&
+                ReferenceEquals(activation.Controller, transitions) && activation.RunId == run.RunId &&
+                string.Equals(activation.NodeId, F10TechnicalEncounterPlanProvider.GuardianNodeId,
+                    StringComparison.Ordinal) &&
+                string.Equals(activation.TemplateId, "room.patio.guardian", StringComparison.Ordinal) &&
+                activation.RoomInstanceId == transitions.CurrentRoomId &&
+                ReferenceEquals(activation.BoundRun, run) &&
+                run.Route.GenerationVersion == 2 &&
+                string.Equals(saved.runId, run.RunId.ToString(), StringComparison.Ordinal) &&
+                string.Equals(saved.currentNodeId, F10TechnicalEncounterPlanProvider.GuardianNodeId,
+                    StringComparison.Ordinal) &&
+                string.Equals(transitions.CurrentNodeId, F10TechnicalEncounterPlanProvider.GuardianNodeId,
+                    StringComparison.Ordinal) && transitions.CurrentRoomId == application.ActiveRoomInstanceId &&
+                transitions.CurrentRoomId == ExpeditionRoomIdentity.ForNode(run.RunId,
+                    F10TechnicalEncounterPlanProvider.GuardianNodeId) &&
+                transitions.ActiveScope != null && !transitions.ActiveScope.IsDisposed &&
+                string.Equals(transitions.ActiveScope.TemplateId, "room.patio.guardian", StringComparison.Ordinal) &&
+                readiness.PlayerMotor != null && ReferenceEquals(readiness.PlayerMotor, composition.PlayerMotor) &&
+                !application.HasPendingSessionMutation && !application.IsRoomAdvanceInFlight &&
+                !application.HasPendingRoomAdvance;
         }
 
         private bool IsExactV7E1ActivationCurrent()
@@ -1281,16 +1456,24 @@ namespace Luckbound.App
             _encounterProvider = null;
             _c1Encounter = null;
             _explorationAdvance = null;
+            _v7Exploration = null;
             _guardianEncounter = null;
             _tutorialStatus = null;
             _tutorialRetry = null;
             Composition = null;
         }
 
-        private static void CleanupApplicationIfOwned(ApplicationBootstrapper application)
+        private static void CleanupApplicationIfOwned(ApplicationBootstrapper application,
+            bool allowOwnedAdmittedV7 = false)
         {
             if (application == null || !ReferenceEquals(ApplicationBootstrapper.Instance, application) ||
-                application.HasPendingSessionMutation || application.F10DiagnosticWitness == null ||
+                application.HasPendingSessionMutation) return;
+            if (allowOwnedAdmittedV7)
+            {
+                if (application.HasPendingRoomAdvance || application.IsRoomAdvanceInFlight ||
+                    application.HasPendingExpeditionWrite || application.HasPendingSettlement) return;
+            }
+            else if (application.F10DiagnosticWitness == null ||
                 !ReferenceEquals(application.F10DiagnosticWitness.Owner, application)) return;
             Destroy(application.gameObject);
         }

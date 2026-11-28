@@ -192,11 +192,17 @@ namespace Luckbound.App
 #if UNITY_EDITOR
             PendingF10V7TutorialAdvance pendingV7Advance = _pendingF10V7TutorialAdvance;
             F10V7C1CombatPaymentPending pendingV7C1Payment = _pendingF10V7C1CombatPayment;
+            PendingF10V7ExplorationMutation pendingV7Exploration = _pendingF10V7ExplorationMutation;
             hasPendingRoomAdvance = hasPendingRoomAdvance || pendingV7Advance != null;
             roomAdvanceInFlight = roomAdvanceInFlight ||
-                pendingV7Advance != null && pendingV7Advance.OperationInFlight > 0;
+                pendingV7Advance != null && pendingV7Advance.OperationInFlight > 0 ||
+                pendingV7Exploration != null && !pendingV7Exploration.IsCachePickup &&
+                    pendingV7Exploration.OperationInFlight > 0;
+            hasPendingRoomAdvance = hasPendingRoomAdvance ||
+                pendingV7Exploration != null && !pendingV7Exploration.IsCachePickup;
             hasPendingSessionMutation = hasPendingSessionMutation ||
-                pendingV7Advance != null && pendingV7Advance.MutationGateRetained;
+                pendingV7Advance != null && pendingV7Advance.MutationGateRetained ||
+                pendingV7Exploration != null && pendingV7Exploration.MutationGateRetained;
 #endif
             long revisionAfter = _activeExpeditionRevision;
             bool ownersStable = ReferenceEquals(pauseOwnerBefore, _expeditionSimulationPauseLeaseProviderOwner) &&
@@ -232,11 +238,19 @@ namespace Luckbound.App
                     IsExactF10V7C1PaymentReadinessPublication(pendingV7C1Payment,
                         pendingV7C1Payment.ActiveOperationToken, registration,
                         pendingV7C1Payment.BinderPublication);
+                bool exactV7PendingExploration = pendingV7Exploration != null &&
+                    ReferenceEquals(pendingV7Exploration.Binding, v7Binding) &&
+                    ReferenceEquals(pendingV7Exploration.Registration, registration) &&
+                    IsExactF10V7ExplorationPendingOwner(pendingV7Exploration,
+                        pendingV7Exploration.ActiveOperationToken, out _);
                 bool readinessCurrent = registration.IsCurrentV7PublishedBinding(publishedV7);
-                ExpeditionRunConfiguration expectedV7Run = exactV7PendingC1Payment
+                ExpeditionRunConfiguration expectedV7Run = exactV7PendingExploration
+                    ? pendingV7Exploration.CandidateRun
+                    : exactV7PendingC1Payment
                     ? pendingV7C1Payment.Candidate?.CandidateRun
                     : registration.PublishedRun ?? v7Binding.Run;
-                if ((!readinessCurrent && !exactV7PendingAdvance && !exactV7PendingC1Payment) ||
+                if ((!readinessCurrent && !exactV7PendingAdvance && !exactV7PendingC1Payment &&
+                     !exactV7PendingExploration) ||
                     revisionBefore != revisionAfter || !ownersStable || !sessionStable ||
                     expectedV7Run == null || !ReferenceEquals(runBefore, expectedV7Run) ||
                     !ExpeditionStatesEqual(activeBefore, publishedV7.Projection.CompositionReadOnlyView) ||
@@ -244,7 +258,7 @@ namespace Luckbound.App
                     !ReferenceEquals(pauseOwnerBefore, registration.Owner) || publicationOwnerBefore != null ||
                     !hasPauseProvider || hasSessionPublication || hasPendingPublication ||
                     _pendingRoomAdvance != null || IsRoomAdvanceInFlight ||
-                    !exactV7PendingAdvance && !exactV7PendingC1Payment &&
+                    !exactV7PendingAdvance && !exactV7PendingC1Payment && !exactV7PendingExploration &&
                         (hasPendingRoomAdvance || roomAdvanceInFlight || hasPendingSessionMutation))
                     return CreateReadinessAuthority(ExpeditionReadinessAuthorityState.Unavailable,
                         null, null, revisionAfter, flags);
@@ -325,6 +339,21 @@ namespace Luckbound.App
                     return PublicationCheck(ExpeditionReadinessPublicationStatus.Confirmed,
                         pendingC1Payment.ConfirmedRevision,
                         pendingC1Payment.ConfirmedProjection.CompositionReadOnlyView);
+                }
+
+                PendingF10V7ExplorationMutation pendingExploration = _pendingF10V7ExplorationMutation;
+                if (pendingExploration != null &&
+                    ReferenceEquals(pendingExploration.Binding, v7Binding) &&
+                    ReferenceEquals(pendingExploration.Registration, registration) &&
+                    ReferenceEquals(pendingExploration.Publication, publication))
+                {
+                    if (!IsExactF10V7ExplorationReadinessPublication(pendingExploration,
+                            registration, publication) || pendingExploration.ConfirmedProjection == null)
+                        return PublicationCheck(ExpeditionReadinessPublicationStatus.NotConfirmed,
+                            _activeExpeditionRevision, null);
+                    return PublicationCheck(ExpeditionReadinessPublicationStatus.Confirmed,
+                        pendingExploration.ConfirmedRevision,
+                        pendingExploration.ConfirmedProjection.CompositionReadOnlyView);
                 }
 
                 PendingF10V7TutorialAdvance pending = _pendingF10V7TutorialAdvance;

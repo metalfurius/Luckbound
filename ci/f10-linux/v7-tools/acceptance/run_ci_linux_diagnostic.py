@@ -61,6 +61,11 @@ V7_PROJECTILE_INPUT_ROUTE = "v7-projectile-input"
 V7_ROUTES = frozenset((V7_ROUTE, V7_PROJECTILE_INPUT_ROUTE))
 V7_PREFIX_SELECTOR = "Luckbound.Tests.Editor.F10V7PrefixAcceptanceTests.FreshExportOpensTutorialClearsC1AndPaysE1Once"
 V7_PREFIX_METHOD = "FreshExportOpensTutorialClearsC1AndPaysE1Once"
+V7_EXPLORATION_SELECTOR = "Luckbound.Tests.Editor.F10V7ExplorationAcceptanceTests.FreshPrefixCollectsCacheOnceReopensE1AndAdvancesGuardianOnce"
+V7_EXPLORATION_METHOD = "FreshPrefixCollectsCacheOnceReopensE1AndAdvancesGuardianOnce"
+V7_EXPLORATION_CANDIDATE_SELECTOR = "Luckbound.Tests.PlayMode.F10V7ExplorationCandidateTests"
+V7_EXPLORATION_CANDIDATE_CASES = {'CachePickupUsesOnePolicyTransactionAndSealPreservesTheRawE1Checkpoint': 'CachePickupUsesOnePolicyTransactionAndSealPreservesTheRawE1Checkpoint', 'OptionalUncollectedCacheCanExitForOneRoomRenownAndGuardianCheckpointUsesCapture': 'OptionalUncollectedCacheCanExitForOneRoomRenownAndGuardianCheckpointUsesCapture', 'AdvancePreservesAPreviouslyDurableCacheAndRejectsPickupReplay': 'AdvancePreservesAPreviouslyDurableCacheAndRejectsPickupReplay', 'PartialCacheAndRoomPaymentStatesAreRejected': 'PartialCacheAndRoomPaymentStatesAreRejected', 'SealRejectsInventoryAndUnrelatedCapturedFieldDrift': 'SealRejectsInventoryAndUnrelatedCapturedFieldDrift', 'MalformedForeignRunRegistryProjectionAndWrongCacheAnchorAreRejected': 'MalformedForeignRunRegistryProjectionAndWrongCacheAnchorAreRejected', 'LiveInventorySurvivesRoomExit': 'PreparationKeepsDetachedLiveInventoryChangesBeyondTheDurableBaseline', 'LiveInventorySurvivesCachePickup': 'PreparationKeepsDetachedLiveInventoryChangesBeyondTheDurableBaseline', 'RoomExitRejectsLostOrAlteredDurableTransaction': 'PreparationRejectsLostOrAlteredDurableTransactions', 'CachePickupRejectsLostOrAlteredDurableTransaction': 'PreparationRejectsLostOrAlteredDurableTransactions'}
+
 V7_MATERIALIZED_ASSETS = (
     "Assets/Luckbound/Editor/Diagnostic/F10/F10TutorialDiagnostic.prefab",
     "Assets/Luckbound/Editor/Diagnostic/F10/F10PatioCombatC1Diagnostic.prefab",
@@ -673,7 +678,11 @@ def verify_v7_outputs_absent(project_root: Path) -> None:
 def validate_route_manifest_arguments(route: str, linux_manifest: Path | None,
                                      v7_linux_manifest: Path | None,
                                       v7_linux_manifest_sha256: str | None,
-                                      verify_prefix: bool = False) -> None:
+                                      verify_prefix: bool = False, verify_exploration: bool = False) -> None:
+    if verify_prefix and verify_exploration:
+        fail("V7 prefix and exploration acceptance selections are mutually exclusive.")
+    if verify_exploration and route != V7_ROUTE:
+        fail("--verify-exploration is accepted only with the explicit v7-export route.")
     if verify_prefix and route != V7_ROUTE:
         fail("--verify-prefix is accepted only with the explicit v7-export route.")
     if route == "v6":
@@ -711,7 +720,7 @@ def verify_environment(args: argparse.Namespace) -> tuple[Path, Path, Path, Path
     source_zip = canonical(args.source_zip)
     source_inventory = canonical(args.source_inventory)
     validate_route_manifest_arguments(args.route, args.linux_manifest, args.v7_linux_manifest,
-                                      args.v7_linux_manifest_sha256, args.verify_prefix)
+                                      args.v7_linux_manifest_sha256, args.verify_prefix, args.verify_exploration)
     manifest = canonical(args.linux_manifest if args.route == "v6" else args.v7_linux_manifest)
     overlay_root = canonical(args.overlay_root)
     unity = canonical(args.unity_editor)
@@ -1413,6 +1422,120 @@ def run_v7_prefix_test(unity: Path, project_root: Path, unity_logs_root: Path,
     return xml_path
 
 
+def run_v7_exploration_test(unity: Path, project_root: Path, unity_logs_root: Path,
+                            timeout_seconds: int, manifest_sha256: str,
+                            export_inventory: list[dict[str, object]]) -> Path:
+    """Run the fixed E1 cache/reopen/Guardian-entry test after a fresh V7 export."""
+    xml_path = unity_logs_root / "v7-exploration.xml"
+    log_path = unity_logs_root / "v7-exploration.unity.log"
+    stdout_path = unity_logs_root / "v7-exploration.stdout.log"
+    if xml_path.exists() or xml_path.is_symlink():
+        fail(f"Unity exploration XML output already exists; prior evidence preserved: {xml_path}")
+    command = [
+        str(unity), "-batchmode", "-nographics", "-projectPath", str(project_root),
+        "-runTests", "-testPlatform", "EditMode", "-testFilter", V7_EXPLORATION_SELECTOR,
+        "-testResults", str(xml_path), "-logFile", str(log_path),
+    ]
+
+    invocation_error: BaseException | None = None
+    inventory_error: BaseException | None = None
+    try:
+        result = run_unity(unity, project_root, command, stdout_path, log_path, timeout_seconds,
+                           route=V7_ROUTE, v7_manifest_sha256=manifest_sha256)
+        parse_exact_test_xml(xml_path, V7_EXPLORATION_SELECTOR, V7_EXPLORATION_METHOD)
+        if result != 0:
+            fail(f"Unity exited {result} after writing a passing exploration XML: {V7_EXPLORATION_SELECTOR}")
+    except ProcessGroupUnconfirmed:
+        # Do not inventory while an unconfirmed Unity process group could still mutate files.
+        raise
+    except BaseException as exc:
+        invocation_error = exc
+
+    try:
+        verify_inventory_unchanged(project_root, export_inventory, "after the V7 exploration invocation")
+    except BaseException as exc:
+        inventory_error = exc
+
+    if invocation_error is not None:
+        if inventory_error is not None:
+            raise AcceptanceError(
+                f"V7 exploration invocation failed ({invocation_error}); post-test inventory check also failed ({inventory_error})."
+            ) from invocation_error
+        raise invocation_error
+    if inventory_error is not None:
+        raise inventory_error
+    return xml_path
+
+
+def parse_v7_exploration_candidate_xml(xml_path: Path) -> None:
+    require_plain_file(xml_path)
+    try:
+        root = ET.parse(xml_path).getroot()
+    except (OSError, ET.ParseError) as exc:
+        fail(f"Unity did not produce parseable E1 candidate-suite XML: {exc}")
+    count = str(len(V7_EXPLORATION_CANDIDATE_CASES))
+    if root.tag != "test-run" or root.get("result") != "Passed" or any(
+            root.get(key) != value for key, value in
+            (("total", count), ("passed", count), ("failed", "0"), ("skipped", "0"))):
+        fail("E1 candidate suite must contain exactly the frozen ten Passed cases, no failures/skips.")
+    cases = list(root.iter("test-case"))
+    expected = {V7_EXPLORATION_CANDIDATE_SELECTOR + "." + name: method
+                for name, method in V7_EXPLORATION_CANDIDATE_CASES.items()}
+    if len(cases) != len(expected) or {case.get("fullname") for case in cases} != set(expected):
+        fail("E1 candidate suite case set differs from the frozen ten cases.")
+    for case in cases:
+        name = case.get("fullname").rsplit(".", 1)[1]
+        if any(case.get(key) != value for key, value in (
+                ("result", "Passed"), ("name", name), ("methodname", expected[case.get("fullname")]),
+                ("classname", V7_EXPLORATION_CANDIDATE_SELECTOR))):
+            fail("E1 candidate XML contains a changed/non-passing case identity.")
+
+
+def run_v7_exploration_candidate_tests(unity: Path, project_root: Path, unity_logs_root: Path,
+                            timeout_seconds: int, manifest_sha256: str,
+                            export_inventory: list[dict[str, object]]) -> Path:
+    """Run the fixed detached-candidate suite before generating the fresh V7 export."""
+    xml_path = unity_logs_root / "v7-exploration-candidates.xml"
+    log_path = unity_logs_root / "v7-exploration-candidates.unity.log"
+    stdout_path = unity_logs_root / "v7-exploration-candidates.stdout.log"
+    if xml_path.exists() or xml_path.is_symlink():
+        fail(f"Unity exploration XML output already exists; prior evidence preserved: {xml_path}")
+    command = [
+        str(unity), "-batchmode", "-nographics", "-projectPath", str(project_root),
+        "-runTests", "-testPlatform", "PlayMode", "-testFilter", V7_EXPLORATION_CANDIDATE_SELECTOR,
+        "-testResults", str(xml_path), "-logFile", str(log_path),
+    ]
+
+    invocation_error: BaseException | None = None
+    inventory_error: BaseException | None = None
+    try:
+        result = run_unity(unity, project_root, command, stdout_path, log_path, timeout_seconds,
+                           route=V7_ROUTE, v7_manifest_sha256=manifest_sha256)
+        parse_v7_exploration_candidate_xml(xml_path)
+        if result != 0:
+            fail(f"Unity exited {result} after writing a passing exploration XML: {V7_EXPLORATION_CANDIDATE_SELECTOR}")
+    except ProcessGroupUnconfirmed:
+        # Do not inventory while an unconfirmed Unity process group could still mutate files.
+        raise
+    except BaseException as exc:
+        invocation_error = exc
+
+    try:
+        verify_inventory_unchanged(project_root, export_inventory, "after the V7 exploration invocation")
+    except BaseException as exc:
+        inventory_error = exc
+
+    if invocation_error is not None:
+        if inventory_error is not None:
+            raise AcceptanceError(
+                f"V7 exploration invocation failed ({invocation_error}); post-test inventory check also failed ({inventory_error})."
+            ) from invocation_error
+        raise invocation_error
+    if inventory_error is not None:
+        raise inventory_error
+    return xml_path
+
+
 def verify_inventory_unchanged(project_root: Path, expected_rows: list[dict[str, object]], stage: str) -> None:
     current = capture_inventory(project_root)
     if current != expected_rows:
@@ -1577,6 +1700,9 @@ def preserve_available_evidence() -> list[str]:
         log_groups = (("v7-export", (".unity.log", ".stdout.log")),)
         if context.get("verifyPrefix") is True:
             log_groups += (("v7-prefix", (".xml", ".unity.log", ".stdout.log")),)
+        if context.get("verifyExploration") is True:
+            log_groups += (("v7-exploration-candidates", (".xml", ".unity.log", ".stdout.log")),
+                           ("v7-exploration", (".xml", ".unity.log", ".stdout.log")))
     elif route == V7_PROJECTILE_INPUT_ROUTE:
         log_groups = (("v7-projectile-input", (".unity.log", ".stdout.log")),)
     else:
@@ -1796,6 +1922,7 @@ def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, pr
     _preservation_context = {
         "route": args.route,
         "verifyPrefix": args.verify_prefix,
+        "verifyExploration": args.verify_exploration,
         "projectRoot": str(project_root),
         "sourceZip": str(source_zip),
         "sourceInventory": str(source_inventory),
@@ -1949,6 +2076,21 @@ def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, pr
     project_version = path_below(project_root, "ProjectSettings/ProjectVersion.txt").read_text(encoding="utf-8")
     if f"m_EditorVersion: {UNITY_VERSION}" not in project_version:
         fail("The frozen V7 project ProjectVersion.txt does not select Unity 6000.6.10f1.")
+    if args.verify_exploration:
+        # No App/GameObject/Bootstrap is created by these detached-data tests. UTF's temporary
+        # InitTestScene must be completely restored; no protected-file exception is permitted.
+        preflight_identity = artifact_identity(preflight_path)
+        candidate_manifest_identity = artifact_identity(manifest_path)
+        candidate_manifest_copy_identity = artifact_identity(manifest_copy)
+        run_v7_exploration_candidate_tests(unity, project_root, unity_logs_root, args.test_timeout,
+                                           manifest_sha, input_inventory)
+        verify_artifact_unchanged(source_zip, source_zip_identity)
+        verify_artifact_unchanged(source_inventory, source_inventory_identity)
+        verify_artifact_unchanged(preflight_path, preflight_identity)
+        verify_artifact_unchanged(manifest_path, candidate_manifest_identity)
+        verify_artifact_unchanged(manifest_copy, candidate_manifest_copy_identity)
+        verify_v7_outputs_absent(project_root)
+
     export_log = unity_logs_root / "v7-export.unity.log"
     export_stdout = unity_logs_root / "v7-export.stdout.log"
     command = [str(unity), "-batchmode", "-nographics", "-projectPath", str(project_root),
@@ -2023,7 +2165,7 @@ def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, pr
         fail("Writing the V7 technical receipt unexpectedly changed the protected project inventory.")
     verify_artifact_unchanged(source_zip, source_zip_identity)
     verify_artifact_unchanged(source_inventory, source_inventory_identity)
-    if not args.verify_prefix:
+    if not args.verify_prefix and not args.verify_exploration:
         _run_outcome = "passed"
         print("F10 V7 Linux technical export completed: exact create-only preflight, eight generated assets, one measured bundle revision.")
         print(f"V7 revision: {revision_id}")
@@ -2039,8 +2181,12 @@ def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, pr
 
         prefix_error: BaseException | None = None
         try:
-            run_v7_prefix_test(unity, project_root, unity_logs_root, args.test_timeout,
-                               manifest_sha, final_inventory)
+            if args.verify_exploration:
+                run_v7_exploration_test(unity, project_root, unity_logs_root, args.test_timeout,
+                                        manifest_sha, final_inventory)
+            else:
+                run_v7_prefix_test(unity, project_root, unity_logs_root, args.test_timeout,
+                                   manifest_sha, final_inventory)
         except ProcessGroupUnconfirmed:
             raise
         except BaseException as exc:
@@ -2057,14 +2203,14 @@ def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, pr
                 manifest_path, overlay_root, manifest_sha)
             if rechecked_manifest_sha != manifest_sha or rechecked_manifest != manifest or \
                     artifact_identity(manifest_copy)["sha256"] != manifest_sha:
-                fail("A frozen V7 input or its in-project manifest/receipt changed during the prefix test.")
+                fail("A frozen V7 input or its in-project manifest/receipt changed during the selected V7 acceptance test.")
         except BaseException as exc:
             recheck_error = exc
 
         if prefix_error is not None:
             if recheck_error is not None:
                 raise AcceptanceError(
-                    f"V7 prefix invocation failed ({prefix_error}); frozen-input check also failed ({recheck_error})."
+                    f"V7 acceptance invocation failed ({prefix_error}); frozen-input check also failed ({recheck_error})."
                 ) from prefix_error
             raise prefix_error
         if recheck_error is not None:
@@ -2074,11 +2220,12 @@ def run_v7_export(args: argparse.Namespace, workspace: Path, temp_root: Path, pr
         raise
 
     _run_outcome = "passed"
-    print("F10 V7 Linux technical export and fixed opening-prefix test completed.")
+    selected_selector = V7_EXPLORATION_SELECTOR if args.verify_exploration else V7_PREFIX_SELECTOR
+    print("F10 V7 Linux technical export and fixed acceptance test completed.")
     print(f"V7 revision: {revision_id}")
     print(f"V7 bundle-manifest SHA-256: {bundle_manifest_sha}")
-    print(f"V7 prefix selector: {V7_PREFIX_SELECTOR}")
-    print("Status: technical-candidate plus one passing prefix test; no human review or opening approval is implied.")
+    print(f"V7 acceptance selector: {selected_selector}")
+    print("Status: technical-candidate plus one passing selected acceptance test; no human review or opening approval is implied.")
 
 
 def verify_v7_bundle(project_root: Path, final_by_path: dict[str, dict[str, object]],
@@ -2496,6 +2643,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="Exact lowercase SHA-256 of the V7 overlay-union manifest frozen before CI.")
     parser.add_argument("--verify-prefix", action="store_true",
                         help="After a fresh v7-export, run the one fixed EditMode opening-prefix acceptance test.")
+    parser.add_argument("--verify-exploration", action="store_true",
+                        help="After a fresh v7-export, run the fixed E1 cache/reopen/Guardian-entry test.")
     parser.add_argument("--overlay-root", required=True, type=Path,
                         help="Root used to resolve each source path in the Linux overlay manifest.")
     parser.add_argument("--temp-root", required=True, type=Path)
@@ -2509,12 +2658,14 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def route_display_name(route: str, verify_prefix: bool = False) -> str:
+def route_display_name(route: str, verify_prefix: bool = False, verify_exploration: bool = False) -> str:
     label = {
         "v6": "F10 V6 Linux diagnostic",
         V7_ROUTE: "F10 V7 Linux export",
         V7_PROJECTILE_INPUT_ROUTE: "F10 V7 projectile-input materialization",
     }.get(route, "F10 Linux diagnostic")
+    if verify_exploration:
+        return label + " plus exploration/reopen test"
     return label + " plus opening-prefix test" if verify_prefix else label
 
 
@@ -2528,20 +2679,20 @@ def main() -> int:
         run_acceptance(args)
     except ProcessGroupUnconfirmed as exc:
         _failure_summary = str(exc)
-        label = route_display_name(args.route, args.verify_prefix)
+        label = route_display_name(args.route, args.verify_prefix, args.verify_exploration)
         print(f"{label} failed closed: {exc}", file=sys.stderr)
         exit_code = 93
     except (AcceptanceError, OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile) as exc:
         _failure_summary = str(exc)
         if not stop_child():
             _failure_summary += "; Unity process-group termination remains unconfirmed"
-        label = route_display_name(args.route, args.verify_prefix)
+        label = route_display_name(args.route, args.verify_prefix, args.verify_exploration)
         print(f"{label} failed: {exc}", file=sys.stderr)
     except KeyboardInterrupt:
         stopped = stop_child()
         _failure_summary = ("interrupted; Unity process group stopped before license return" if stopped else
                             "interrupted; Unity process group termination remains unconfirmed")
-        label = route_display_name(args.route, args.verify_prefix)
+        label = route_display_name(args.route, args.verify_prefix, args.verify_exploration)
         print(f"{label} interrupted; Unity process group cleanup was attempted.", file=sys.stderr)
         exit_code = 130
     finally:

@@ -507,14 +507,21 @@ namespace Luckbound.App
                 ReferenceEquals(paidRun, _publishedRun) && currentRevision > _v7InitializationBinding.PublishedRevision &&
                 _confirmedPublication.Revision == currentRevision &&
                 ExpeditionStatesMatch(_confirmedPublication.ConfirmedExpedition, expected);
-            ExpeditionRunConfiguration readinessRun = paidC1ToE1Snapshot
-                ? paidRun : _v7InitializationBinding.Run;
+            bool explorationDerivedSnapshot = TryGetConfirmedF10V7ExplorationDerivedRun(
+                    out ExpeditionRunConfiguration explorationRun) &&
+                ReferenceEquals(explorationRun, _publishedRun) &&
+                currentRevision > _v7InitializationBinding.PublishedRevision &&
+                _confirmedPublication.Revision == currentRevision &&
+                ExpeditionStatesMatch(_confirmedPublication.ConfirmedExpedition, expected);
+            ExpeditionRunConfiguration readinessRun = explorationDerivedSnapshot
+                ? explorationRun
+                : paidC1ToE1Snapshot ? paidRun : _v7InitializationBinding.Run;
             return (!requireCompositionReady || composition.IsReady) &&
                 ReferenceEquals(composition.Run, readinessRun) &&
                 composition.PlayerMotor != null && composition.ItemCollector != null &&
                 _checkpointBindAttempted && _checkpointBinderReturned && _checkpointBindingValidated &&
                 _checkpointBinding != null && _checkpointBinding.Revision == _v7InitializationBinding.PublishedRevision &&
-                (openingSnapshot || advancedSnapshot || paidC1ToE1Snapshot) && activation != null &&
+                (openingSnapshot || advancedSnapshot || paidC1ToE1Snapshot || explorationDerivedSnapshot) && activation != null &&
                 activation.State == ExpeditionRoomActivationState.Bound && activation.Scope != null &&
                 !activation.Scope.IsDisposed && activation.Scope.isActiveAndEnabled &&
                 transition != null && transition.IsInitialized && !transition.IsDisposed &&
@@ -629,7 +636,13 @@ namespace Luckbound.App
                                 currentRevision))
                             throw new InvalidOperationException("A V7 room activation requires the exact published session owner.");
                         ExpeditionRunConfiguration v7Run = _v7InitializationBinding.Run;
-                        if (TryGetConfirmedPaidC1ToE1Run(out ExpeditionRunConfiguration paidRun))
+                        if (TryGetConfirmedF10V7ExplorationDerivedRun(out ExpeditionRunConfiguration explorationRun))
+                        {
+                            if (!ReferenceEquals(result.Run, explorationRun))
+                                throw new InvalidOperationException("The V7 E1-derived room activation did not return the exact authenticated current run.");
+                            v7Run = explorationRun;
+                        }
+                        else if (TryGetConfirmedPaidC1ToE1Run(out ExpeditionRunConfiguration paidRun))
                         {
                             if (!ReferenceEquals(result.Run, paidRun))
                                 throw new InvalidOperationException("The paid V7 room activation did not return the exact confirmed E1 run.");
@@ -992,6 +1005,198 @@ namespace Luckbound.App
             }
         }
 
+        internal ExpeditionReadinessPreparedPublication PrepareF10V7ExplorationCachePublication(
+            ApplicationBootstrapper.F10V7SessionInitializationBinding binding,
+            ExpeditionRunConfiguration sourceRun, ExpeditionRunConfiguration candidateRun,
+            ExpeditionSaveData candidateCommon, long expectedRevision,
+            out ExpeditionSaveData capturedCommonCandidate, out string error)
+        {
+            error = string.Empty;
+            capturedCommonCandidate = null;
+            EnsureLive();
+            ExpeditionRoomActivationRegistration activation = _currentActivation;
+            ExpeditionReadinessCompositionView view = CaptureOwnerView();
+            if (binding == null || !ReferenceEquals(_v7InitializationBinding, binding) ||
+                !binding.IsCurrentFor(_application, _owner) || expectedRevision != _v7CurrentRevision ||
+                expectedRevision != _application.ActiveExpeditionRevision ||
+                !_application.IsCurrentV7PublishedSession(binding, this, expectedRevision) ||
+                !_application.TryGetCurrentV7PublishedSnapshot(binding,
+                    out F10V7ExpeditionReadProjection currentProjection,
+                    out string currentJson, out long publishedRevision) ||
+                currentProjection == null || string.IsNullOrWhiteSpace(currentJson) ||
+                publishedRevision != expectedRevision || sourceRun == null || candidateRun == null ||
+                candidateCommon == null || activation == null ||
+                activation.State != ExpeditionRoomActivationState.Bound ||
+                !string.Equals(activation.NodeId, "sample.patio.exploration", StringComparison.Ordinal) ||
+                !string.Equals(activation.TemplateId, "room.patio.e1", StringComparison.Ordinal) ||
+                !ReferenceEquals(_application.ActiveRun, sourceRun) || !ReferenceEquals(view.Run, sourceRun) ||
+                _application.ActiveExpedition == null ||
+                !ExpeditionStatesMatch(_application.ActiveExpedition, currentProjection.CompositionReadOnlyView) ||
+                !string.Equals(currentProjection.SourceStateV7?.currentNodeId,
+                    "sample.patio.exploration", StringComparison.Ordinal) ||
+                !string.Equals(candidateCommon.currentNodeId, "sample.patio.exploration", StringComparison.Ordinal) ||
+                sourceRun.RunId != candidateRun.RunId || sourceRun.Seed != candidateRun.Seed ||
+                !string.Equals(sourceRun.ClassId, candidateRun.ClassId, StringComparison.Ordinal) ||
+                !string.Equals(sourceRun.RaceId, candidateRun.RaceId, StringComparison.Ordinal) ||
+                !string.Equals(sourceRun.Route?.CanonicalForm, candidateRun.Route?.CanonicalForm,
+                    StringComparison.Ordinal) ||
+                !string.Equals(candidateCommon.runId, candidateRun.RunId.ToString(), StringComparison.Ordinal) ||
+                !string.Equals(candidateCommon.classId, candidateRun.ClassId, StringComparison.Ordinal) ||
+                !string.Equals(candidateCommon.raceId, candidateRun.RaceId, StringComparison.Ordinal) ||
+                candidateCommon.generationVersion != _routeGenerationVersion ||
+                !ReferenceEquals(view.PlayerMotor, activation.PlayerMotor) ||
+                !ReferenceEquals(view.ItemCollector, activation.ItemCollector) ||
+                !ReferenceEquals(view.ItemCollector.Inventory, sourceRun.Inventory) ||
+                !ReferenceEquals(sourceRun.Inventory?.Catalog, view.ItemCatalog) ||
+                !ReferenceEquals(candidateRun.Inventory?.Catalog, view.ItemCatalog) ||
+                !string.Equals(candidateCommon.inventorySnapshotJson,
+                    JsonUtility.ToJson(candidateRun.Inventory.CreateSnapshot()), StringComparison.Ordinal))
+            {
+                error = "The cache candidate does not belong to the exact currently published E1 binder source.";
+                return null;
+            }
+
+            ExpeditionReadinessTransitionView transition = view.RoomTransitions == null
+                ? null : view.RoomTransitions.CaptureReadinessTransitionView();
+            if (transition == null || transition.IsDisposed || transition.IsTransitioning ||
+                transition.HasPreparedTransition || !ReferenceEquals(transition.ActiveScope, activation.Scope) ||
+                !ReferenceEquals(transition.Controller, view.RoomTransitions))
+            {
+                error = "The source E1 scope is transitioning or no longer current.";
+                return null;
+            }
+
+            try
+            {
+                ExpeditionPlayerRunBinder.PreparedCommittedRunPublication prepared =
+                    ExpeditionPlayerRunBinder.PrepareCommittedRunPublication(candidateRun, candidateCommon,
+                        view.PlayerMotor, view.ItemCollector, view.WeaponCatalog, view.ArmorCatalog);
+                if (!ReferenceEquals(prepared.Run, candidateRun))
+                    throw new InvalidOperationException("The cache binder prepared a different candidate run.");
+                _preparedPublicationConstructionInProgress = true;
+                ExpeditionReadinessPreparedPublication publication;
+                try
+                {
+                    publication = ExpeditionReadinessPreparedPublication.CreateFromRegistration(this,
+                        activation, prepared, candidateCommon, expectedRevision,
+                        _preparedPublicationCreationToken);
+                    publication.ApplyToSave(candidateCommon);
+                }
+                finally { _preparedPublicationConstructionInProgress = false; }
+                if (!ReferenceEquals(publication.Run, candidateRun) ||
+                    !ReferenceEquals(publication.Activation, activation) ||
+                    !ReferenceEquals(publication.CandidateSave, candidateCommon) ||
+                    publication.PreparedAtRevision != expectedRevision ||
+                    !ReferenceEquals(_currentActivation, activation) ||
+                    !ReferenceEquals(_application.ActiveRun, sourceRun) ||
+                    _application.ActiveExpeditionRevision != expectedRevision)
+                    throw new InvalidOperationException("The cache binder lost its exact source run or activation.");
+                capturedCommonCandidate = candidateCommon;
+                return publication;
+            }
+            catch (Exception exception)
+            {
+                error = "The E1 cache binder preparation failed closed: " + exception.Message;
+                return null;
+            }
+        }
+
+        internal ExpeditionReadinessPreparedPublication PrepareF10V7ExplorationAdvancePublication(
+            ApplicationBootstrapper.F10V7SessionInitializationBinding binding,
+            ExpeditionRunConfiguration sourceRun, ExpeditionRunConfiguration candidateRun,
+            ExpeditionSaveData candidateCommon, long expectedRevision,
+            out ExpeditionSaveData capturedCommonCandidate, out string error)
+        {
+            error = string.Empty;
+            capturedCommonCandidate = null;
+            EnsureLive();
+            ExpeditionRoomActivationRegistration activation = _currentActivation;
+            ExpeditionReadinessCompositionView view = CaptureOwnerView();
+            if (binding == null || !ReferenceEquals(_v7InitializationBinding, binding) ||
+                !binding.IsCurrentFor(_application, _owner) || expectedRevision != _v7CurrentRevision ||
+                expectedRevision != _application.ActiveExpeditionRevision ||
+                !_application.IsCurrentV7PublishedSession(binding, this, expectedRevision) ||
+                !_application.TryGetCurrentV7PublishedSnapshot(binding,
+                    out F10V7ExpeditionReadProjection currentProjection,
+                    out string currentJson, out long publishedRevision) ||
+                currentProjection == null || string.IsNullOrWhiteSpace(currentJson) ||
+                publishedRevision != expectedRevision || sourceRun == null || candidateRun == null ||
+                candidateCommon == null || activation == null ||
+                activation.State != ExpeditionRoomActivationState.Bound ||
+                !string.Equals(activation.NodeId, "sample.patio.exploration", StringComparison.Ordinal) ||
+                !string.Equals(activation.TemplateId, "room.patio.e1", StringComparison.Ordinal) ||
+                !ReferenceEquals(_application.ActiveRun, sourceRun) || !ReferenceEquals(view.Run, sourceRun) ||
+                _application.ActiveExpedition == null ||
+                !ExpeditionStatesMatch(_application.ActiveExpedition, currentProjection.CompositionReadOnlyView) ||
+                !string.Equals(currentProjection.SourceStateV7?.currentNodeId,
+                    "sample.patio.exploration", StringComparison.Ordinal) ||
+                !string.Equals(candidateCommon.currentNodeId, "sample.patio.guardian", StringComparison.Ordinal) ||
+                sourceRun.RunId != candidateRun.RunId || sourceRun.Seed != candidateRun.Seed ||
+                !string.Equals(sourceRun.ClassId, candidateRun.ClassId, StringComparison.Ordinal) ||
+                !string.Equals(sourceRun.RaceId, candidateRun.RaceId, StringComparison.Ordinal) ||
+                !string.Equals(sourceRun.Route?.CanonicalForm, candidateRun.Route?.CanonicalForm,
+                    StringComparison.Ordinal) ||
+                !string.Equals(candidateCommon.runId, candidateRun.RunId.ToString(), StringComparison.Ordinal) ||
+                !string.Equals(candidateCommon.classId, candidateRun.ClassId, StringComparison.Ordinal) ||
+                !string.Equals(candidateCommon.raceId, candidateRun.RaceId, StringComparison.Ordinal) ||
+                candidateCommon.generationVersion != _routeGenerationVersion ||
+                !ReferenceEquals(view.PlayerMotor, activation.PlayerMotor) ||
+                !ReferenceEquals(view.ItemCollector, activation.ItemCollector) ||
+                !ReferenceEquals(view.ItemCollector.Inventory, sourceRun.Inventory) ||
+                !ReferenceEquals(sourceRun.Inventory?.Catalog, view.ItemCatalog) ||
+                !ReferenceEquals(candidateRun.Inventory?.Catalog, view.ItemCatalog) ||
+                !string.Equals(candidateCommon.inventorySnapshotJson,
+                    JsonUtility.ToJson(candidateRun.Inventory.CreateSnapshot()), StringComparison.Ordinal))
+            {
+                error = "The Guardian candidate does not belong to the exact currently published E1 binder source.";
+                return null;
+            }
+
+            ExpeditionReadinessTransitionView transition = view.RoomTransitions == null
+                ? null : view.RoomTransitions.CaptureReadinessTransitionView();
+            if (transition == null || transition.IsDisposed || transition.IsTransitioning ||
+                transition.HasPreparedTransition || !ReferenceEquals(transition.ActiveScope, activation.Scope) ||
+                !ReferenceEquals(transition.Controller, view.RoomTransitions))
+            {
+                error = "The source E1 scope is transitioning or no longer current.";
+                return null;
+            }
+
+            try
+            {
+                ExpeditionPlayerRunBinder.PreparedCommittedRunPublication prepared =
+                    ExpeditionPlayerRunBinder.PrepareCommittedRunPublication(candidateRun, candidateCommon,
+                        view.PlayerMotor, view.ItemCollector, view.WeaponCatalog, view.ArmorCatalog);
+                if (!ReferenceEquals(prepared.Run, candidateRun))
+                    throw new InvalidOperationException("The advance binder prepared a different candidate run.");
+                _preparedPublicationConstructionInProgress = true;
+                ExpeditionReadinessPreparedPublication publication;
+                try
+                {
+                    publication = ExpeditionReadinessPreparedPublication.CreateFromRegistration(this,
+                        activation, prepared, candidateCommon, expectedRevision,
+                        _preparedPublicationCreationToken);
+                    publication.ApplyToSave(candidateCommon);
+                }
+                finally { _preparedPublicationConstructionInProgress = false; }
+                if (!ReferenceEquals(publication.Run, candidateRun) ||
+                    !ReferenceEquals(publication.Activation, activation) ||
+                    !ReferenceEquals(publication.CandidateSave, candidateCommon) ||
+                    publication.PreparedAtRevision != expectedRevision ||
+                    !ReferenceEquals(_currentActivation, activation) ||
+                    !ReferenceEquals(_application.ActiveRun, sourceRun) ||
+                    _application.ActiveExpeditionRevision != expectedRevision)
+                    throw new InvalidOperationException("The advance binder lost its exact source run or activation.");
+                capturedCommonCandidate = candidateCommon;
+                return publication;
+            }
+            catch (Exception exception)
+            {
+                error = "The E1 advance binder preparation failed closed: " + exception.Message;
+                return null;
+            }
+        }
+
         internal bool CanPromoteF10V7C1Payment(
             ApplicationBootstrapper.F10V7SessionInitializationBinding binding,
             ExpeditionRunConfiguration sourceRun, ExpeditionRunConfiguration candidateRun,
@@ -1294,6 +1499,81 @@ namespace Luckbound.App
                 return _application.IsCurrentV7PublishedSession(_v7InitializationBinding, this,
                     authority.ActiveExpeditionRevision);
 
+            string explorationTargetNode = authority?.ActiveExpedition?.currentNodeId;
+            ExpeditionRunConfiguration explorationRun = null;
+            bool explorationDerivedRunCurrent = IsOwnerActive && !_disposed &&
+                _v7InitializationBinding != null && witness != null &&
+                ReferenceEquals(witness, _checkpointBinding) && composition != null && authority != null &&
+                authority.State == ExpeditionReadinessAuthorityState.Active &&
+                TryGetConfirmedF10V7ExplorationDerivedRun(out explorationRun);
+            ExpeditionRoomActivationRegistration explorationActivation = _currentActivation;
+            ExpeditionReadinessTransitionView explorationTransition = explorationDerivedRunCurrent &&
+                composition.RoomTransitions != null
+                    ? composition.RoomTransitions.CaptureReadinessTransitionView() : null;
+            bool explorationDerivedWitnessCurrent = explorationDerivedRunCurrent &&
+                explorationActivation != null && explorationActivation.State == ExpeditionRoomActivationState.Bound &&
+                explorationActivation.Scope != null && !explorationActivation.Scope.IsDisposed &&
+                explorationActivation.Scope.isActiveAndEnabled && explorationTransition != null &&
+                explorationTransition.IsInitialized && !explorationTransition.IsDisposed &&
+                !explorationTransition.IsTransitioning && !explorationTransition.HasPreparedTransition &&
+                ReferenceEquals(explorationTransition.Controller, composition.RoomTransitions) &&
+                ReferenceEquals(explorationTransition.ActiveScope, explorationActivation.Scope) &&
+                string.Equals(explorationTransition.ActiveNodeId, explorationTargetNode, StringComparison.Ordinal) &&
+                string.Equals(explorationTransition.ActiveTemplateId, explorationActivation.TemplateId,
+                    StringComparison.Ordinal) &&
+                (string.Equals(explorationTargetNode, "sample.patio.exploration", StringComparison.Ordinal) ||
+                 string.Equals(explorationTargetNode, "sample.patio.guardian", StringComparison.Ordinal)) &&
+                _confirmedPublication != null &&
+                _confirmedPublication.Revision == authority.ActiveExpeditionRevision &&
+                _v7CurrentRevision == authority.ActiveExpeditionRevision &&
+                ExpeditionStatesMatch(_confirmedPublication.ConfirmedExpedition, authority.ActiveExpedition) &&
+                ReferenceEquals(_confirmedPublication.Application, _application) &&
+                ReferenceEquals(_confirmedPublication.Owner, _owner) &&
+                ReferenceEquals(witness.Application, _application) &&
+                ReferenceEquals(witness.Owner, _owner) &&
+                ReferenceEquals(_confirmedPublication.Run, explorationRun) &&
+                ReferenceEquals(_publishedRun, explorationRun) &&
+                ReferenceEquals(authority.ActiveRun, explorationRun) &&
+                ReferenceEquals(composition.Run, explorationRun) &&
+                ReferenceEquals(_confirmedPublication.PlayerMotor, composition.PlayerMotor) &&
+                ReferenceEquals(_confirmedPublication.ItemCollector, composition.ItemCollector) &&
+                ReferenceEquals(witness.PlayerMotor, composition.PlayerMotor) &&
+                ReferenceEquals(witness.ItemCollector, composition.ItemCollector) &&
+                witness.RunId == _runId && witness.RouteGenerationVersion == _routeGenerationVersion &&
+                string.Equals(witness.ClassId, _classId, StringComparison.Ordinal) &&
+                string.Equals(witness.RaceId, _raceId, StringComparison.Ordinal) &&
+                witness.Revision == _v7InitializationBinding.PublishedRevision &&
+                _checkpointBindingRevision == _v7InitializationBinding.PublishedRevision &&
+                _v7InitializationBinding.Checkpoint != null &&
+                _confirmedPublication.Revision > witness.Revision &&
+                ExpeditionStatesMatch(witness.Checkpoint, _v7InitializationBinding.Checkpoint) &&
+                ExpeditionStatesMatch(_checkpointBindingState, _v7InitializationBinding.Checkpoint) &&
+                string.Equals(witness.NodeId, _v7InitializationBinding.Checkpoint.currentNodeId,
+                    StringComparison.Ordinal) &&
+                string.Equals(_confirmedPublication.NodeId, "sample.patio.exploration", StringComparison.Ordinal) &&
+                string.Equals(_confirmedPublication.ConfirmedExpedition?.currentNodeId,
+                    explorationTargetNode, StringComparison.Ordinal) &&
+                string.Equals(explorationActivation.NodeId, explorationTargetNode, StringComparison.Ordinal) &&
+                explorationActivation.RoomInstanceId == ExpeditionRoomIdentity.ForNode(explorationRun.RunId,
+                    explorationTargetNode) &&
+                (string.Equals(explorationTargetNode, "sample.patio.exploration", StringComparison.Ordinal)
+                    ? ReferenceEquals(explorationActivation.Scope, _confirmedPublication.Scope) &&
+                      string.Equals(explorationActivation.TemplateId, "room.patio.e1", StringComparison.Ordinal)
+                    : string.Equals(explorationActivation.TemplateId, "room.patio.guardian",
+                        StringComparison.Ordinal)) &&
+                explorationActivation.PlayerMotor != null && explorationActivation.ItemCollector != null &&
+                witness.PlayerMotor != null && witness.ItemCollector != null &&
+                composition.PlayerMotor != null && composition.ItemCollector != null &&
+                ReferenceEquals(explorationActivation.PlayerMotor, witness.PlayerMotor) &&
+                ReferenceEquals(explorationActivation.ItemCollector, witness.ItemCollector) &&
+                ReferenceEquals(explorationActivation.PlayerMotor, composition.PlayerMotor) &&
+                ReferenceEquals(explorationActivation.ItemCollector, composition.ItemCollector) &&
+                explorationActivation.PlayerMotor.ActorId == witness.ActorId &&
+                _confirmedPublication.PlayerMotor.ActorId == witness.ActorId;
+            if (explorationDerivedWitnessCurrent)
+                return _application.IsCurrentV7PublishedSession(_v7InitializationBinding, this,
+                    authority.ActiveExpeditionRevision);
+
             if (_v7InitializationBinding == null || witness == null || !ReferenceEquals(witness, _checkpointBinding) ||
                 composition == null || authority == null || authority.State != ExpeditionReadinessAuthorityState.Active ||
                 _confirmedPublication == null || _currentActivation == null ||
@@ -1473,7 +1753,9 @@ namespace Luckbound.App
             bool v7RunMatches = _v7InitializationBinding == null
                 ? ReferenceEquals(result?.Run, _application.ActiveRun)
                 : _v7InitializationBinding.IsCurrentFor(_application, _owner) &&
-                    (ReferenceEquals(result?.Run, _v7InitializationBinding.Run) ||
+                    (TryGetConfirmedF10V7ExplorationDerivedRun(out ExpeditionRunConfiguration explorationRun) &&
+                        ReferenceEquals(result?.Run, explorationRun) ||
+                     ReferenceEquals(result?.Run, _v7InitializationBinding.Run) ||
                      (TryGetConfirmedPaidC1ToE1Run(out ExpeditionRunConfiguration paidRun) &&
                       ReferenceEquals(result?.Run, paidRun)));
 #else
@@ -1530,6 +1812,85 @@ namespace Luckbound.App
 
             run = confirmedRun;
             return true;
+        }
+
+        /// <summary>
+        /// Retains the exact E1 publication witness across same-room cache commits and the
+        /// E1-to-Guardian transition. The checkpoint binding remains the immutable opening
+        /// actor/service anchor; destroyed source scopes are compared only by reference.
+        /// </summary>
+        private bool TryGetConfirmedF10V7ExplorationDerivedRun(out ExpeditionRunConfiguration run)
+        {
+            run = null;
+            ApplicationBootstrapper.F10V7SessionInitializationBinding binding = _v7InitializationBinding;
+            if (binding == null || _disposed || !binding.IsCurrentFor(_application, _owner) ||
+                !_application.TryGetCurrentV7PublishedSnapshot(binding,
+                    out F10V7ExpeditionReadProjection projection, out string confirmedJson,
+                    out long currentRevision) || projection == null ||
+                currentRevision <= binding.PublishedRevision || currentRevision != _v7CurrentRevision ||
+                currentRevision != _application.ActiveExpeditionRevision ||
+                !ReferenceEquals(projection, _v7CurrentProjection) ||
+                !string.Equals(confirmedJson, _v7CurrentConfirmedJson, StringComparison.Ordinal) ||
+                !_application.IsCurrentV7PublishedSession(binding, this, currentRevision))
+                return false;
+
+            ExpeditionSaveData expected = projection.CompositionReadOnlyView;
+            ExpeditionConfirmedPublicationWitness confirmed = _confirmedPublication;
+            ExpeditionCheckpointBindingWitness checkpoint = _checkpointBinding;
+            ExpeditionRunConfiguration confirmedRun = _publishedRun;
+            string targetNode = projection.SourceStateV7?.currentNodeId;
+            bool fixedTarget = string.Equals(targetNode, "sample.patio.exploration", StringComparison.Ordinal) ||
+                string.Equals(targetNode, "sample.patio.guardian", StringComparison.Ordinal);
+            bool pinTarget = string.Equals(projection.SourceStateV7?.encounterPlanPin?.entry?.nodeId,
+                targetNode, StringComparison.Ordinal);
+            if (!fixedTarget || !pinTarget || expected == null || confirmed == null || checkpoint == null ||
+                confirmedRun == null ||
+                confirmed.Revision != currentRevision || checkpoint.Revision != binding.PublishedRevision ||
+                _checkpointBindingRevision != binding.PublishedRevision ||
+                !ReferenceEquals(confirmed.Application, _application) || !ReferenceEquals(confirmed.Owner, _owner) ||
+                confirmed.RunId != binding.Run.RunId || confirmed.RouteGenerationVersion != binding.Run.Route.GenerationVersion ||
+                !ReferenceEquals(confirmed.Run, confirmedRun) || !ReferenceEquals(confirmedRun, _application.ActiveRun) ||
+                confirmedRun.RunId != binding.Run.RunId || confirmedRun.Seed != binding.Run.Seed ||
+                !string.Equals(confirmedRun.ClassId, binding.Run.ClassId, StringComparison.Ordinal) ||
+                !string.Equals(confirmedRun.RaceId, binding.Run.RaceId, StringComparison.Ordinal) ||
+                !string.Equals(confirmedRun.Route?.CanonicalForm, binding.Run.Route?.CanonicalForm,
+                    StringComparison.Ordinal) ||
+                !string.Equals(confirmed.NodeId, "sample.patio.exploration", StringComparison.Ordinal) ||
+                !string.Equals(confirmed.ConfirmedExpedition?.currentNodeId, targetNode, StringComparison.Ordinal) ||
+                !ExpeditionStatesMatch(confirmed.ConfirmedExpedition, expected) ||
+                !ReferenceEquals(confirmed.PlayerMotor, checkpoint.PlayerMotor) ||
+                !ReferenceEquals(confirmed.ItemCollector, checkpoint.ItemCollector) ||
+                ReferenceEquals(confirmed.Scope, null) || confirmed.PlayerMotor == null ||
+                confirmed.PlayerMotor.ActorId != checkpoint.ActorId ||
+                !string.Equals(expected.currentNodeId, targetNode, StringComparison.Ordinal))
+                return false;
+
+            ExpeditionRoomActivationRegistration activation = _currentActivation;
+            if (activation != null && activation.State == ExpeditionRoomActivationState.Bound &&
+                (!ReferenceEquals(activation.PlayerMotor, checkpoint.PlayerMotor) ||
+                 !ReferenceEquals(activation.ItemCollector, checkpoint.ItemCollector) ||
+                 !SameF10V7RunLineage(activation.BoundRun, confirmedRun) ||
+                 !string.Equals(activation.NodeId, targetNode, StringComparison.Ordinal) ||
+                 activation.RoomInstanceId != ExpeditionRoomIdentity.ForNode(confirmedRun.RunId, targetNode) ||
+                 (string.Equals(targetNode, "sample.patio.exploration", StringComparison.Ordinal) &&
+                  (!ReferenceEquals(activation.Scope, confirmed.Scope) ||
+                   !string.Equals(activation.TemplateId, "room.patio.e1", StringComparison.Ordinal))) ||
+                 (string.Equals(targetNode, "sample.patio.guardian", StringComparison.Ordinal) &&
+                  !string.Equals(activation.TemplateId, "room.patio.guardian", StringComparison.Ordinal))))
+                return false;
+
+            run = confirmedRun;
+            return true;
+        }
+
+        private static bool SameF10V7RunLineage(ExpeditionRunConfiguration left,
+            ExpeditionRunConfiguration right)
+        {
+            return left != null && right != null && left.RunId == right.RunId && left.Seed == right.Seed &&
+                string.Equals(left.ClassId, right.ClassId, StringComparison.Ordinal) &&
+                string.Equals(left.RaceId, right.RaceId, StringComparison.Ordinal) &&
+                string.Equals(left.Route?.CanonicalForm, right.Route?.CanonicalForm, StringComparison.Ordinal) &&
+                ReferenceEquals(left.Inventory?.Catalog, right.Inventory?.Catalog);
         }
 #endif
 

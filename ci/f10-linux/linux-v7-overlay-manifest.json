@@ -36,13 +36,13 @@
     {
       "destination": "Assets/Luckbound/Editor/F10V7DiagnosticOpening.cs",
       "source": "v7-live/Assets/Luckbound/Editor/F10V7DiagnosticOpening.cs",
-      "sha256": "285bca462b1634e037e291c1bc6a53a52f33f19ba2a0858dc427d6bfff6423b2",
+      "sha256": "595c8445a689e36c2daac8dce9424533fdc570d0a6edbb52d77458d954ef76c4",
       "preimageSha256": "f0c0cd57e2258cb12aadd9143a1a9a5ce15ff8b317c7a3fc86f5eec5752dd70c"
     },
     {
       "destination": "Assets/Luckbound/Scripts/App/ApplicationBootstrapper.EncounterReadiness.cs",
       "source": "v7-live/Assets/Luckbound/Scripts/App/ApplicationBootstrapper.EncounterReadiness.cs",
-      "sha256": "b3966964cd8352cd36beba83f9532eb1a2d3280cdead6f0815da824ff4a287f8",
+      "sha256": "3f3197d1c4d8adbb7ef1818f9e1c0197617d5b7a57e8c22764b5dfeb72f99d9a",
       "preimageSha256": "cfa281e89167cccfe89802b4252d2e0abe0636814d50a1d46fd923889255cb46"
     },
     {
@@ -102,7 +102,7 @@
     {
       "destination": "Assets/Luckbound/Scripts/App/ExpeditionGameplayComposition.cs",
       "source": "v7-live/Assets/Luckbound/Scripts/App/ExpeditionGameplayComposition.cs",
-      "sha256": "e4e02518214ab9859f2d321bf56442b78fdfb90681004768adcafb71b6788e97",
+      "sha256": "49fd13d81e9933025a855e3d759bd8214ab71928a5072365876989fa70b2b438",
       "preimageSha256": "7dc2ba41969b9af2f9092c57773c82a0dca333705f846ba5c5e3f032cf6e364b"
     },
     {
@@ -114,7 +114,7 @@
     {
       "destination": "Assets/Luckbound/Scripts/App/ExpeditionSessionReadinessRegistration.cs",
       "source": "v7-live/Assets/Luckbound/Scripts/App/ExpeditionSessionReadinessRegistration.cs",
-      "sha256": "f5b2047b974f5305237e2f2b412bde14e15e82516e5f703fcfca505479e1a533",
+      "sha256": "32ece0c4185112fa5cd63a4dbeee8d042ed81984f3620e5d51bce4f8900b21bd",
       "preimageSha256": "0409a71bcacb1dcf035320816779abd97156fb1c045e159796f81654e3ca7289"
     },
     {
@@ -132,7 +132,7 @@
     {
       "destination": "Assets/Luckbound/Scripts/App/F10DiagnosticSceneRunner.cs",
       "source": "v7-live/Assets/Luckbound/Scripts/App/F10DiagnosticSceneRunner.cs",
-      "sha256": "33bae1b5168a5957036b6ae335b37d5597f16b76873f9800df0d4f1a298a9159",
+      "sha256": "0d6118e9deb1241dad07621bff1bd3ad49d7d4251ca514bf2f76e0db20111aa5",
       "preimageSha256": "50c25c6ce96c9c741de06ab34139077798f6cf3f52aeba1c8a44117f7f3be738"
     },
     {
@@ -332,6 +332,84 @@
       "source": "v7-live/Assets/Luckbound/Scripts/App/F10TutorialAdvanceCoordinator.cs",
       "sha256": "25bcc9792fa3debfe424d8613af7c71bddaaec22456eda265d58ee8b31b4917d",
       "preimageSha256": "c536ef95e60e288526cd208b0c087ea17a6c7e453a2a640376a25d6deb2b77d7"
+    },
+    {
+      "destination": "Assets/Luckbound/Tests/PlayMode/F10V7ExplorationCandidateTests.cs",
+      "source": "v7-live/Assets/Luckbound/Tests/PlayMode/F10V7ExplorationCandidateTests.cs",
+      "sha256": "446e7044cb76c597da150bffd490af08b51862e104b969ecaef432512fa51bd4",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Tests/PlayMode/F10V7ExplorationCandidateTests.cs.meta",
+      "source": "v7-live/Assets/Luckbound/Tests/PlayMode/F10V7ExplorationCandidateTests.cs.meta",
+      "sha256": "b43805fdb7bb4836ddc5fb6f7c14e1495d3328cdf400d8d1085751073b418681",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/F10V7ExplorationCandidate.cs",
+      "source": "v7-live/Assets/Luckbound/Scripts/App/F10V7ExplorationCandidate.cs",
+      "sha256": "0a64512d7a0fd358f87fd44751d2c396b99bf69c3ab30fe09b9f598f101b9dda",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/F10V7ExplorationCandidate.cs.meta",
+      "source": "v7-live/Assets/Luckbound/Scripts/App/F10V7ExplorationCandidate.cs.meta",
+      "sha256": "50cd55d16fc21fc485cfecaf880d2c0846f47fa2cdf5850d1f8cd3ba3c19eb44",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/F10V7ExplorationCoordinator.cs",
+      "source": "v7-live/Assets/Luckbound/Scripts/App/F10V7ExplorationCoordinator.cs",
+      "sha256": "3c33335dd53ad68d822d987b9665d1c553ec25e05cdd51a1d4993d1da6239099",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/F10V7ExplorationCoordinator.cs.meta",
+      "source": "v7-live/Assets/Luckbound/Scripts/App/F10V7ExplorationCoordinator.cs.meta",
+      "sha256": "f2d8b9168c6020b5468f55b670334f1d8a9bea8e68f339beb6481e6de83ffa02",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/F10V7ExplorationGoldCacheBinding2D.cs",
+      "source": "v7-live/Assets/Luckbound/Scripts/App/F10V7ExplorationGoldCacheBinding2D.cs",
+      "sha256": "9c539da3dc0f7fed3cb342c4a5412e6ce02a11d9d0aafb3648bc91da5b258ae0",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/F10V7ExplorationGoldCacheBinding2D.cs.meta",
+      "source": "v7-live/Assets/Luckbound/Scripts/App/F10V7ExplorationGoldCacheBinding2D.cs.meta",
+      "sha256": "4ea81ef500cb5155e60aca27d6a77214afdc3aeb10d0997ea1a421fc73e57ef4",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/ApplicationBootstrapper.F10V7Exploration.cs",
+      "source": "v7-live/Assets/Luckbound/Scripts/App/ApplicationBootstrapper.F10V7Exploration.cs",
+      "sha256": "787d9aa12e5dae5be027040c2bf918146612d205e10cda08ddfb8efc080ff02e",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/ApplicationBootstrapper.F10V7Exploration.cs.meta",
+      "source": "v7-live/Assets/Luckbound/Scripts/App/ApplicationBootstrapper.F10V7Exploration.cs.meta",
+      "sha256": "3db17f409b37c0680caa133fc95afc4e2a74e974f36f54e378b6a60991bb0851",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/ApplicationBootstrapper.F10V7DiagnosticOpening.cs",
+      "source": "v7-live/Assets/Luckbound/Scripts/App/ApplicationBootstrapper.F10V7DiagnosticOpening.cs",
+      "sha256": "264ccb6a966f5251c25d534591ffc5d7c7f2c0bb9b0dfea7ef8fd1b5d78d2bb7",
+      "preimageSha256": "b453461e478682315ed2078383463bc80180e7fccd3f50c94edac4448d9b7830"
+    },
+    {
+      "destination": "Assets/Luckbound/Tests/EditMode/Editor/F10V7ExplorationAcceptanceTests.cs",
+      "source": "v7-live/Assets/Luckbound/Tests/EditMode/Editor/F10V7ExplorationAcceptanceTests.cs",
+      "sha256": "0bc269df39425dd35f6c970983e6a75e9411db9857af7c1840ee4779bdb8f1d3",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Tests/EditMode/Editor/F10V7ExplorationAcceptanceTests.cs.meta",
+      "source": "v7-live/Assets/Luckbound/Tests/EditMode/Editor/F10V7ExplorationAcceptanceTests.cs.meta",
+      "sha256": "997ca3aee7a373af631dfa840508de6274181d1cfed461c3303d828c4c6c4fa4",
+      "preimageSha256": null
     }
   ],
   "deletions": [

@@ -804,6 +804,157 @@ namespace Luckbound.App
             return true;
         }
 
+        internal bool TryPrepareF10V7ExplorationCachePublication(
+            ApplicationBootstrapper.F10V7SessionInitializationBinding binding,
+            ExpeditionRunConfiguration sourceRun, ExpeditionRunConfiguration candidateRun,
+            ExpeditionSaveData candidateCommon, long expectedRevision,
+            out ExpeditionReadinessPreparedPublication publication,
+            out ExpeditionSaveData capturedCommonCandidate, out string error)
+        {
+            publication = null;
+            capturedCommonCandidate = null;
+            error = string.Empty;
+            ExpeditionSessionReadinessRegistration registration = _readinessRegistration;
+            ExpeditionReadinessCompositionView view = CaptureReadinessCompositionView();
+            if (!IsF10V7ExplorationPublicationSource(binding, sourceRun, candidateRun,
+                    candidateCommon, expectedRevision, registration, view, out error)) return false;
+            if (!string.Equals(candidateCommon.currentNodeId, "sample.patio.exploration", StringComparison.Ordinal) ||
+                !string.Equals(sourceRun.Route?.CanonicalForm,
+                    candidateRun.Route?.CanonicalForm, StringComparison.Ordinal))
+            {
+                error = "The E1 cache publication must retain the exact current route identity and E1 cursor.";
+                return false;
+            }
+
+            publication = registration.PrepareF10V7ExplorationCachePublication(binding, sourceRun,
+                candidateRun, candidateCommon, expectedRevision, out capturedCommonCandidate, out error);
+            if (publication == null || capturedCommonCandidate == null ||
+                !ReferenceEquals(publication.Registration, registration) ||
+                !ReferenceEquals(publication.Activation, registration.CurrentActivation) ||
+                !ReferenceEquals(publication.Run, candidateRun) ||
+                !ReferenceEquals(publication.CandidateSave, capturedCommonCandidate) ||
+                publication.PreparedAtRevision != expectedRevision ||
+                !ReferenceEquals(_run, sourceRun) || !ReferenceEquals(_application.ActiveRun, sourceRun))
+            {
+                publication = null;
+                capturedCommonCandidate = null;
+                if (string.IsNullOrWhiteSpace(error))
+                    error = "The cache binder lost its exact E1 actor, candidate, or source revision.";
+                return false;
+            }
+            return true;
+        }
+
+        internal bool TryPrepareF10V7ExplorationAdvancePublication(
+            ApplicationBootstrapper.F10V7SessionInitializationBinding binding,
+            ExpeditionRunConfiguration sourceRun, ExpeditionRunConfiguration candidateRun,
+            ExpeditionSaveData candidateCommon, long expectedRevision,
+            out ExpeditionReadinessPreparedPublication publication,
+            out ExpeditionSaveData capturedCommonCandidate, out string error)
+        {
+            publication = null;
+            capturedCommonCandidate = null;
+            error = string.Empty;
+            ExpeditionSessionReadinessRegistration registration = _readinessRegistration;
+            ExpeditionReadinessCompositionView view = CaptureReadinessCompositionView();
+            if (!IsF10V7ExplorationPublicationSource(binding, sourceRun, candidateRun,
+                    candidateCommon, expectedRevision, registration, view, out error)) return false;
+            if (!string.Equals(candidateCommon.currentNodeId, "sample.patio.guardian", StringComparison.Ordinal) ||
+                sourceRun.RunId != candidateRun.RunId || sourceRun.Seed != candidateRun.Seed ||
+                !string.Equals(sourceRun.ClassId, candidateRun.ClassId, StringComparison.Ordinal) ||
+                !string.Equals(sourceRun.RaceId, candidateRun.RaceId, StringComparison.Ordinal) ||
+                !string.Equals(sourceRun.Route?.CanonicalForm, candidateRun.Route?.CanonicalForm,
+                    StringComparison.Ordinal))
+            {
+                error = "The E1 advance publication must preserve the exact run lineage and target only Guardian.";
+                return false;
+            }
+
+            publication = registration.PrepareF10V7ExplorationAdvancePublication(binding, sourceRun,
+                candidateRun, candidateCommon, expectedRevision, out capturedCommonCandidate, out error);
+            if (publication == null || capturedCommonCandidate == null ||
+                !ReferenceEquals(publication.Registration, registration) ||
+                !ReferenceEquals(publication.Activation, registration.CurrentActivation) ||
+                !ReferenceEquals(publication.Run, candidateRun) ||
+                !ReferenceEquals(publication.CandidateSave, capturedCommonCandidate) ||
+                publication.PreparedAtRevision != expectedRevision ||
+                !ReferenceEquals(_run, sourceRun) || !ReferenceEquals(_application.ActiveRun, sourceRun))
+            {
+                publication = null;
+                capturedCommonCandidate = null;
+                if (string.IsNullOrWhiteSpace(error))
+                    error = "The E1 advance binder lost its exact actor, candidate, or source revision.";
+                return false;
+            }
+            return true;
+        }
+
+        private bool IsF10V7ExplorationPublicationSource(
+            ApplicationBootstrapper.F10V7SessionInitializationBinding binding,
+            ExpeditionRunConfiguration sourceRun, ExpeditionRunConfiguration candidateRun,
+            ExpeditionSaveData candidateCommon, long expectedRevision,
+            ExpeditionSessionReadinessRegistration registration,
+            ExpeditionReadinessCompositionView view, out string error)
+        {
+            error = string.Empty;
+            if (binding == null || sourceRun == null || candidateRun == null || candidateCommon == null ||
+                view == null ||
+                !ReferenceEquals(binding.Composition, this) || !ReferenceEquals(binding.Bootstrapper, _application) ||
+                !ReferenceEquals(binding, registration?.V7InitializationBinding) || registration.IsDisposed ||
+                !ReferenceEquals(registration.Owner, this) || !ReferenceEquals(registration.Application, _application) ||
+                !ReferenceEquals(view.ReadinessRegistration, registration) || !view.IsReady || !IsReady ||
+                !isActiveAndEnabled || !ReferenceEquals(view.Run, sourceRun) || !ReferenceEquals(_run, sourceRun) ||
+                !ReferenceEquals(_application.ActiveRun, sourceRun) ||
+                !_application.IsCurrentV7PublishedSession(binding, registration, expectedRevision) ||
+                _application.ActiveExpeditionRevision != expectedRevision ||
+                !string.Equals(candidateCommon.runId, candidateRun.RunId.ToString(), StringComparison.Ordinal) ||
+                !string.Equals(candidateCommon.classId, candidateRun.ClassId, StringComparison.Ordinal) ||
+                !string.Equals(candidateCommon.raceId, candidateRun.RaceId, StringComparison.Ordinal) ||
+                sourceRun.Route == null || candidateRun.Route == null ||
+                candidateCommon.generationVersion != sourceRun.Route.GenerationVersion ||
+                sourceRun.RunId != binding.Run.RunId || candidateRun.RunId != binding.Run.RunId ||
+                sourceRun.Seed != binding.Run.Seed || candidateRun.Seed != binding.Run.Seed ||
+                !string.Equals(sourceRun.ClassId, binding.Run.ClassId, StringComparison.Ordinal) ||
+                !string.Equals(candidateRun.ClassId, binding.Run.ClassId, StringComparison.Ordinal) ||
+                !string.Equals(sourceRun.RaceId, binding.Run.RaceId, StringComparison.Ordinal) ||
+                !string.Equals(candidateRun.RaceId, binding.Run.RaceId, StringComparison.Ordinal) ||
+                !string.Equals(sourceRun.Route?.CanonicalForm, binding.Run.Route?.CanonicalForm,
+                    StringComparison.Ordinal) ||
+                !string.Equals(candidateRun.Route?.CanonicalForm, binding.Run.Route?.CanonicalForm,
+                    StringComparison.Ordinal) || view.PlayerMotor == null || view.ItemCollector == null ||
+                view.WeaponCatalog == null || view.ArmorCatalog == null ||
+                !ReferenceEquals(view.ItemCollector.Inventory, sourceRun.Inventory) ||
+                !ReferenceEquals(sourceRun.Inventory?.Catalog, view.ItemCatalog) ||
+                !ReferenceEquals(candidateRun.Inventory?.Catalog, view.ItemCatalog) ||
+                !string.Equals(candidateCommon.inventorySnapshotJson,
+                    JsonUtility.ToJson(candidateRun.Inventory.CreateSnapshot()), StringComparison.Ordinal) ||
+                !string.Equals(candidateCommon.runId, _application.ActiveExpedition?.runId,
+                    StringComparison.Ordinal))
+            {
+                error = "Only the exact current V7 E1 activation and its same-lineage candidate may use the exploration binder.";
+                return false;
+            }
+            ExpeditionRoomActivationRegistration activation = registration.CurrentActivation;
+            ExpeditionReadinessTransitionView transition = RoomTransitions == null
+                ? null : RoomTransitions.CaptureReadinessTransitionView();
+            if (activation == null || activation.State != ExpeditionRoomActivationState.Bound ||
+                !string.Equals(activation.NodeId, "sample.patio.exploration", StringComparison.Ordinal) ||
+                !string.Equals(activation.TemplateId, "room.patio.e1", StringComparison.Ordinal) ||
+                !ReferenceEquals(activation.Scope, transition?.ActiveScope) ||
+                !ReferenceEquals(activation.Controller, RoomTransitions) ||
+                !ReferenceEquals(activation.PlayerMotor, view.PlayerMotor) ||
+                !ReferenceEquals(activation.ItemCollector, view.ItemCollector) ||
+                !ReferenceEquals(view.ItemCollector.Inventory, sourceRun.Inventory) ||
+                transition.IsDisposed || transition.IsTransitioning || transition.HasPreparedTransition ||
+                !string.Equals(transition.ActiveNodeId, "sample.patio.exploration", StringComparison.Ordinal) ||
+                !ReferenceEquals(transition.ActiveScope, activation.Scope))
+            {
+                error = "The source E1 scope, bound actor, or route transition state changed.";
+                return false;
+            }
+            return true;
+        }
+
         internal bool PublishF10V7C1PaymentRun(
             ApplicationBootstrapper.F10V7SessionInitializationBinding binding,
             ExpeditionRunConfiguration sourceRun, ExpeditionReadinessPreparedPublication publication,
@@ -838,6 +989,89 @@ namespace Luckbound.App
                 !ReferenceEquals(after.ItemCollector?.Inventory, candidateRun.Inventory))
             {
                 error = "The C1 binder returned without publishing its exact paid run to composition.";
+                return false;
+            }
+            return true;
+        }
+
+        internal bool PublishF10V7ExplorationCacheRun(
+            ApplicationBootstrapper.F10V7SessionInitializationBinding binding,
+            ExpeditionRunConfiguration sourceRun, ExpeditionReadinessPreparedPublication publication,
+            string confirmedJson, F10V7ExpeditionReadProjection projection,
+            long expectedRevision, long nextRevision, out string error)
+        {
+            if (!string.Equals(projection?.SourceStateV7?.currentNodeId,
+                    "sample.patio.exploration", StringComparison.Ordinal))
+            {
+                error = "The cache publication is restricted to the same E1 room.";
+                return false;
+            }
+            return PublishF10V7ExplorationRun(binding, sourceRun, publication, confirmedJson,
+                projection, expectedRevision, nextRevision, out error);
+        }
+
+        internal bool PublishF10V7ExplorationAdvanceRun(
+            ApplicationBootstrapper.F10V7SessionInitializationBinding binding,
+            ExpeditionRunConfiguration sourceRun, ExpeditionReadinessPreparedPublication publication,
+            string confirmedJson, F10V7ExpeditionReadProjection projection,
+            long expectedRevision, long nextRevision, out string error)
+        {
+            if (!string.Equals(projection?.SourceStateV7?.currentNodeId,
+                    "sample.patio.guardian", StringComparison.Ordinal))
+            {
+                error = "The exit publication is restricted to the connected Guardian room.";
+                return false;
+            }
+            return PublishF10V7ExplorationRun(binding, sourceRun, publication, confirmedJson,
+                projection, expectedRevision, nextRevision, out error);
+        }
+
+        private bool PublishF10V7ExplorationRun(
+            ApplicationBootstrapper.F10V7SessionInitializationBinding binding,
+            ExpeditionRunConfiguration sourceRun, ExpeditionReadinessPreparedPublication publication,
+            string confirmedJson, F10V7ExpeditionReadProjection projection,
+            long expectedRevision, long nextRevision, out string error)
+        {
+            error = string.Empty;
+            ExpeditionSessionReadinessRegistration registration = _readinessRegistration;
+            ExpeditionRunConfiguration candidateRun = publication?.Run;
+            if (binding == null || sourceRun == null || candidateRun == null || publication == null ||
+                projection == null || string.IsNullOrWhiteSpace(confirmedJson) || registration == null ||
+                !ReferenceEquals(binding, _f10V7InitializationBinding) ||
+                !ReferenceEquals(binding.Bootstrapper, _application) ||
+                !ReferenceEquals(publication.Registration, registration) ||
+                !ReferenceEquals(publication.Run, candidateRun) || publication.PreparedAtRevision != expectedRevision ||
+                nextRevision != expectedRevision + 1 ||
+                (!ReferenceEquals(_run, sourceRun) && !ReferenceEquals(_run, candidateRun)) ||
+                !ReferenceEquals(_application.ActiveRun, candidateRun) ||
+                _application.ActiveExpeditionRevision != nextRevision ||
+                !_application.IsExactF10V7ExplorationPublicationForComposition(binding, registration,
+                    sourceRun, candidateRun, publication, confirmedJson, projection,
+                    expectedRevision, nextRevision) ||
+                !string.Equals(JsonUtility.ToJson(publication.CandidateSave),
+                    JsonUtility.ToJson(projection.CompositionReadOnlyView), StringComparison.Ordinal))
+            {
+                error = "The exact App-owned E1 publication/readback is no longer current for its fixed target.";
+                return false;
+            }
+
+            _run = candidateRun;
+            try
+            {
+                publication.PublishConfirmed();
+            }
+            catch (Exception exception)
+            {
+                error = "The real actor/readiness publication remains pending for this exact V7 result: " + exception.Message;
+                return false;
+            }
+            ExpeditionReadinessCompositionView after = CaptureReadinessCompositionView();
+            if (after == null || !ReferenceEquals(after.Run, candidateRun) ||
+                !ReferenceEquals(after.ItemCollector?.Inventory, candidateRun.Inventory) ||
+                !ReferenceEquals(publication.ConfirmedWitness?.Run, candidateRun) ||
+                !registration.IsAdmittedV7SnapshotCurrent(binding, confirmedJson, projection, nextRevision))
+            {
+                error = "The actor publication returned without the exact promoted run, inventory, and readiness witness.";
                 return false;
             }
             return true;

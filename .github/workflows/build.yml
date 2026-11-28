@@ -16,6 +16,7 @@ on:
           - framework-source
           - v7-export
           - v7-prefix
+          - v7-exploration
           - v7-projectile-input
 
 permissions:
@@ -82,7 +83,7 @@ jobs:
             '
 
       - name: Run the frozen diagnostic in one container
-        if: inputs.diagnostic_mode != 'framework-source' && inputs.diagnostic_mode != 'v7-export' && inputs.diagnostic_mode != 'v7-prefix' && inputs.diagnostic_mode != 'v7-projectile-input'
+        if: inputs.diagnostic_mode != 'framework-source' && inputs.diagnostic_mode != 'v7-export' && inputs.diagnostic_mode != 'v7-prefix' && inputs.diagnostic_mode != 'v7-exploration' && inputs.diagnostic_mode != 'v7-projectile-input'
         shell: bash
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
@@ -122,7 +123,7 @@ jobs:
             --results-root /tmp/luckbound-run/evidence/results
 
       - name: Run the SHA-pinned V7 route in one container
-        if: inputs.diagnostic_mode == 'v7-export' || inputs.diagnostic_mode == 'v7-prefix' || inputs.diagnostic_mode == 'v7-projectile-input'
+        if: inputs.diagnostic_mode == 'v7-export' || inputs.diagnostic_mode == 'v7-prefix' || inputs.diagnostic_mode == 'v7-exploration' || inputs.diagnostic_mode == 'v7-projectile-input'
         shell: bash
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
@@ -139,6 +140,10 @@ jobs:
               evidence="$RUNNER_TEMP/f10-v7-linux-evidence"
               ;;
             v7-prefix)
+              F10_ROUTE=v7-export
+              evidence="$RUNNER_TEMP/f10-v7-linux-evidence"
+              ;;
+            v7-exploration)
               F10_ROUTE=v7-export
               evidence="$RUNNER_TEMP/f10-v7-linux-evidence"
               ;;
@@ -163,7 +168,7 @@ jobs:
             --source-inventory /luckbound/input/source-inventory.json
             --route "$F10_ROUTE"
             --v7-linux-manifest /luckbound/linux-v7-overlay-manifest.json
-            --v7-linux-manifest-sha256 fc0725fd6b1ab094f28d1bf0178e331a52d10425406d4590e00ed6c52d6d5d81
+            --v7-linux-manifest-sha256 ee9ca8b47c8168e20bcc883db940a330912c848b46c4ec0aa92d109c8e435677
             --overlay-root /luckbound/v7-overlays
             --temp-root /tmp/luckbound-run
             --project-root /tmp/luckbound-run/project
@@ -173,6 +178,8 @@ jobs:
           )
           if [[ "$F10_MODE" == "v7-prefix" ]]; then
             wrapper_args+=(--verify-prefix)
+          elif [[ "$F10_MODE" == "v7-exploration" ]]; then
+            wrapper_args+=(--verify-exploration)
           fi
           docker run --rm --init --shm-size=2g \
             --mount "type=bind,src=$payload,dst=/luckbound,readonly" \
@@ -188,7 +195,7 @@ jobs:
             "${wrapper_args[@]}"
 
       - name: Preserve diagnostic results
-        if: always() && inputs.diagnostic_mode != 'v7-export' && inputs.diagnostic_mode != 'v7-prefix'
+        if: always() && inputs.diagnostic_mode != 'v7-export' && inputs.diagnostic_mode != 'v7-prefix' && inputs.diagnostic_mode != 'v7-exploration'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: f10-v6-linux-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -197,10 +204,10 @@ jobs:
           retention-days: 7
 
       - name: Preserve V7 export results
-        if: always() && (inputs.diagnostic_mode == 'v7-export' || inputs.diagnostic_mode == 'v7-prefix' || inputs.diagnostic_mode == 'v7-projectile-input')
+        if: always() && (inputs.diagnostic_mode == 'v7-export' || inputs.diagnostic_mode == 'v7-prefix' || inputs.diagnostic_mode == 'v7-exploration' || inputs.diagnostic_mode == 'v7-projectile-input')
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: f10-${{ inputs.diagnostic_mode == 'v7-projectile-input' && 'v7-projectile-input' || inputs.diagnostic_mode == 'v7-prefix' && 'v7-prefix' || 'v7' }}-linux-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: f10-${{ inputs.diagnostic_mode == 'v7-projectile-input' && 'v7-projectile-input' || inputs.diagnostic_mode == 'v7-prefix' && 'v7-prefix' || inputs.diagnostic_mode == 'v7-exploration' && 'v7-exploration' || 'v7' }}-linux-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/${{ inputs.diagnostic_mode == 'v7-projectile-input' && 'f10-v7-projectile-input' || 'f10-v7' }}-linux-evidence
           if-no-files-found: warn
           retention-days: 7
