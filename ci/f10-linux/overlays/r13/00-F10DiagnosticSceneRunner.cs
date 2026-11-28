@@ -492,8 +492,10 @@ namespace Luckbound.App
 
         private void ApplyC1RoomAdvanceResult(RoomAdvanceCommitResult result, bool allowFreshRetry)
         {
+            bool activated = result != null && result.Succeeded && !result.Pending && result.Activated;
+            if (activated) ContinueV6CheckpointAfterActivatedRoom();
             _c1RoomAdvancePending = IsC1PendingAdvanceResult(result);
-            _c1RoomAdvanceCompleted = result != null && result.Succeeded && !result.Pending && result.Activated;
+            _c1RoomAdvanceCompleted = activated;
             _c1RoomAdvanceFreshRetryAvailable = allowFreshRetry && result != null &&
                 !result.Succeeded && !result.Pending;
 
@@ -669,9 +671,10 @@ namespace Luckbound.App
 
         private void ApplyGuardianRoomAdvanceResult(RoomAdvanceCommitResult result, bool allowFreshRetry)
         {
+            bool activated = result != null && result.Succeeded && !result.Pending && result.Activated;
+            if (activated) ContinueV6CheckpointAfterActivatedRoom();
             _guardianRoomAdvancePending = result != null && result.Pending;
-            _guardianRoomAdvanceCompleted = result != null && result.Succeeded &&
-                !result.Pending && result.Activated;
+            _guardianRoomAdvanceCompleted = activated;
             _guardianRoomAdvanceFreshRetryAvailable = allowFreshRetry && result != null &&
                 !result.Succeeded && !result.Pending;
 
@@ -685,6 +688,20 @@ namespace Luckbound.App
                 _guardianRoomAdvanceMessage = "Resultado del Guardián guardado, pero la salida no quedó activa · " + result.Message;
             else
                 _guardianRoomAdvanceMessage = "No se pudo avanzar desde el Guardián · " + result.Message;
+        }
+
+        private void ContinueV6CheckpointAfterActivatedRoom()
+        {
+            ExpeditionGameplayComposition composition = Composition;
+            ExpeditionReadinessCompositionView readiness = composition == null
+                ? null
+                : composition.CaptureReadinessCompositionView();
+            ExpeditionSessionReadinessRegistration registration = readiness == null
+                ? null
+                : readiness.ReadinessRegistration;
+            if (registration == null || !ReferenceEquals(readiness.Application, _ownedApplication))
+                throw new InvalidOperationException("The exact V6 checkpoint registration is unavailable after room activation.");
+            registration.ContinueV6CheckpointAfterConfirmedActivation();
         }
 
         private void UpdateGuardianRoomAdvanceStatus()

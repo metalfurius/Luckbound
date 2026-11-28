@@ -126,7 +126,7 @@
     {
       "destination": "Assets/Luckbound/Scripts/App/F10DiagnosticSceneRunner.cs",
       "source": "r13/00-F10DiagnosticSceneRunner.cs",
-      "sha256": "d53e5ffb853dccc1de6150fd5e1b79e0a1345aad851b6122d4891bec9eea8e1c",
+      "sha256": "1c0150132ca238dde9442d9020002c679dffd632d6734805457d79ef858843b8",
       "preimageSha256": "50c25c6ce96c9c741de06ab34139077798f6cf3f52aeba1c8a44117f7f3be738"
     },
     {
@@ -134,6 +134,30 @@
       "source": "r20/00-RoomEncounterRuntime.cs",
       "sha256": "d93f7bfdcc21bfa7ff4e9ce82ac7e8fc514dd1a46565f4f3299dfc4a37a36bfa",
       "preimageSha256": "d520a3f3efc04d95e7ac4b84bc7bcf412487b9c937030c490c1adf618086d941"
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/ExpeditionSessionReadinessRegistration.cs",
+      "source": "r23/00-ExpeditionSessionReadinessRegistration.cs",
+      "sha256": "2755094d8b74c8b88f0d1bfa47f6366c810b654880340171ceb60a08a7888b3e",
+      "preimageSha256": "0409a71bcacb1dcf035320816779abd97156fb1c045e159796f81654e3ca7289"
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/F10TutorialAdvanceCoordinator.cs",
+      "source": "r23/01-F10TutorialAdvanceCoordinator.cs",
+      "sha256": "a6948de33ee774cf499368c091d1935cb0dbbe3c3d28491db6a460d313847cfd",
+      "preimageSha256": "c536ef95e60e288526cd208b0c087ea17a6c7e453a2a640376a25d6deb2b77d7"
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/F10ExplorationAdvanceCoordinator.cs",
+      "source": "r23/02-F10ExplorationAdvanceCoordinator.cs",
+      "sha256": "ab657c39e6b3da7c6acb813a05ff814ce5eeb48e10dff59aec69146aa601f928",
+      "preimageSha256": "6ff5b92c4d30e834623620402f9abc0a1e09a51397fb21687beebbe8be21b984"
+    },
+    {
+      "destination": "Assets/Luckbound/Scripts/App/F10ExplorationGoldCacheBinding2D.cs",
+      "source": "r23/04-F10ExplorationGoldCacheBinding2D.cs",
+      "sha256": "0b063855bfbf8e9963efd7a9d97ac761639f60542b87555d4ec8f038d0ed5547",
+      "preimageSha256": "27bcc98988b59cf2c9f607bb5cedbb8aa25036c74576b7246ff172fbd9d9f132"
     }
   ]
 }
