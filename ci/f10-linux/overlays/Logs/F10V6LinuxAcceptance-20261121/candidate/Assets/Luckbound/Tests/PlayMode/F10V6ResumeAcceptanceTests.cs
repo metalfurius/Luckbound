@@ -7,11 +7,14 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using Luckbound.App;
+using Luckbound.Content;
+using Luckbound.Core.Combat;
 using Luckbound.Core.Expeditions;
 using Luckbound.Core.Identifiers;
 using Luckbound.Core.Inventory;
 using Luckbound.Core.Saves;
 using Luckbound.Gameplay.Enemies;
+using Luckbound.Gameplay.Input;
 using Luckbound.Gameplay.Movement;
 using Luckbound.Gameplay.Rooms;
 using NUnit.Framework;
@@ -751,6 +754,8 @@ namespace Luckbound.Tests.PlayMode
             float entryX = playerCollider.bounds.center.x;
             float supportVelocityThreshold = CalculateGuardianSupportVelocityThreshold();
             var escape = new GuardianEscapeState();
+            GuardianBellatorSkillPlan skillPlan = ValidateGuardianBellatorSkillPlan(context);
+            var skillState = new GuardianBellatorSkillState();
             GuardianEscapeGeometry geometry = null;
             F10GuardianRuntimeCoordinator coordinator = null;
             CustodianBoss2D boss = null;
@@ -776,13 +781,13 @@ namespace Luckbound.Tests.PlayMode
                         bossCollider = RequireSingleRootActorCollider(boss.gameObject, "Custodian");
                         geometry = CaptureGuardianEscapeGeometry(scope, playerCollider, entryX);
                         MaybeReportGuardian(context, coordinator, boss, "setup", frame, facingTurnInputs,
-                            observationStart, ref nextObservation, ref observations, geometry, escape,
+                            observationStart, ref nextObservation, ref observations, geometry, escape, skillPlan, skillState,
                             supportVelocityThreshold);
                         break;
                     }
                 }
                 MaybeReportGuardian(context, coordinator, boss, "setup", frame, facingTurnInputs,
-                    observationStart, ref nextObservation, ref observations, geometry, escape,
+                    observationStart, ref nextObservation, ref observations, geometry, escape, skillPlan, skillState,
                     supportVelocityThreshold);
             }
             Assert.That(coordinator, Is.Not.Null);
@@ -804,7 +809,7 @@ namespace Luckbound.Tests.PlayMode
                 if (boss != null) physicallyDefeated |= boss.IsDead && boss.CurrentHealth == 0 && boss.MeleeImpactCount > 0;
                 if (CurrentNode(context) != GuardianNode) break;
                 MaybeReportGuardian(context, coordinator, boss, "combat", frame, facingTurnInputs,
-                    observationStart, ref nextObservation, ref observations, geometry, escape,
+                    observationStart, ref nextObservation, ref observations, geometry, escape, skillPlan, skillState,
                     supportVelocityThreshold);
                 if (coordinator.RuntimeStatus != RoomEncounterRuntimeStatus.Armed || boss == null)
                 {
@@ -819,9 +824,17 @@ namespace Luckbound.Tests.PlayMode
                 }
                 stalledFrames = 0;
                 lastTick = tick;
+                bool skillKeyReleasedThisTick = false;
+                if (skillState.KeyNeedsRelease)
+                {
+                    SetKey(context, skillState.PendingKey, false);
+                    skillState.KeyNeedsRelease = false;
+                    skillState.LastKeyUpTick = tick;
+                    skillKeyReleasedThisTick = true;
+                }
                 Assert.That(context.Player.IsDead, Is.False, "The player died during Custodian combat." +
                     (context.Player.IsDead ? " " + DescribeGuardianState(context, coordinator, boss,
-                        geometry, escape, supportVelocityThreshold) : string.Empty));
+                        geometry, escape, skillPlan, skillState, supportVelocityThreshold) : string.Empty));
                 receivedHits = boss.SuccessfulPlayerHitCount;
                 if (boss.IsDead)
                 {
@@ -901,18 +914,49 @@ namespace Luckbound.Tests.PlayMode
                 SetKey(context, Key.D, move > 0f);
                 SetKey(context, Key.Space, !escape.IsLatched && tick < jumpUntil);
                 SetKey(context, Key.LeftShift, tick < dodgeUntil);
-                if (!escape.IsLatched && Mathf.Abs(dx) <= 1.9f && tick - lastAttack >= 27)
-                {
-                    lastAttack = tick;
-                    attackUntil = tick + 1;
-                }
-                SetKey(context, Key.J, !escape.IsLatched && tick < attackUntil);
-                if (context.Player.CurrentHealth <= 55 && context.Player.HealthPotionCharges > 0 &&
-                    !context.Player.IsPreparingHealthPotion && tick - lastPotion >= 60)
+
+                bool newPotionRequest = context.Player.CurrentHealth <= 55 && context.Player.HealthPotionCharges > 0 &&
+                    !context.Player.IsPreparingHealthPotion && tick - lastPotion >= 60;
+                if (newPotionRequest)
                 {
                     lastPotion = tick;
                     potionUntil = tick + 1;
                 }
+
+                SkillDefinition requestedSkill = null;
+                if (!skillKeyReleasedThisTick && CanRequestGuardianBellatorSkill(context.Player, boss,
+                    bossCollider, escape, skillState, tick, jumpUntil, attackUntil, dodgeUntil, potionUntil))
+                    requestedSkill = SelectGuardianBellatorSkill(context.Player, boss, bossCollider, skillPlan);
+
+                bool skillRequestThisTick = requestedSkill != null;
+                if (skillRequestThisTick)
+                {
+                    Key skillKey = string.Equals(requestedSkill.Id, BellatorSkillLoadout.GuardId, StringComparison.Ordinal)
+                        ? Key.L
+                        : Key.K;
+                    SetKey(context, skillKey, true);
+                    skillState.PendingKey = skillKey;
+                    skillState.KeyNeedsRelease = true;
+                    skillState.LastSkillRequestTick = tick;
+                    skillState.LastSkillPreparationTicks = requestedSkill.PreparationTicks;
+                    skillState.LastRequestedSkillId = requestedSkill.Id;
+                    if (string.Equals(requestedSkill.Id, BellatorSkillLoadout.GuardId, StringComparison.Ordinal))
+                        skillState.GuardRequests++;
+                    else
+                        skillState.CircularCutRequests++;
+                    attackUntil = -1;
+                }
+
+                bool skillPreparationActive = context.Player.SkillUses != null && context.Player.SkillUses.IsPreparing ||
+                    context.Player.IsPreparingBellatorSkill;
+                bool skillOwnsInput = skillRequestThisTick || skillPreparationActive;
+                if (skillPreparationActive) attackUntil = -1;
+                if (!escape.IsLatched && !skillOwnsInput && Mathf.Abs(dx) <= 1.9f && tick - lastAttack >= 27)
+                {
+                    lastAttack = tick;
+                    attackUntil = tick + 1;
+                }
+                SetKey(context, Key.J, !escape.IsLatched && !skillOwnsInput && tick < attackUntil);
                 SetKey(context, Key.F, tick < potionUntil);
             }
             ReleaseAll(context);
@@ -921,7 +965,104 @@ namespace Luckbound.Tests.PlayMode
                 "Custodian must die from a real player combat impact; no victory may be forced.");
             Assert.That(context.Player.IsDead, Is.False);
             Assert.That(jumpInputs, Is.GreaterThan(0), "The Custodian fight must include real jump input.");
-            TestContext.WriteLine("Custodian physical result: jump inputs=" + jumpInputs + "; successful hits received=" + receivedHits + "; facing turn inputs=" + facingTurnInputs + ".");
+            TestContext.WriteLine("Custodian physical result: jump inputs=" + jumpInputs + "; successful hits received=" +
+                receivedHits + "; facing turn inputs=" + facingTurnInputs + DescribeGuardianBellatorSkillState(context.Player,
+                    skillPlan, skillState) + ".");
+        }
+
+        private static GuardianBellatorSkillPlan ValidateGuardianBellatorSkillPlan(RouteContext context)
+        {
+            Assert.That(context?.App?.ActiveRun, Is.Not.Null,
+                "Guardian Bellator inputs require the exact active V6 expedition run.");
+            Assert.That(context.Player, Is.Not.Null);
+            Assert.That(context.Player.IsBellator, Is.True,
+                "Guardian Bellator inputs require the real active Bellator motor.");
+            ExpeditionRunConfiguration run = context.App.ActiveRun;
+            CollectionAssert.AreEqual(new[] { BellatorSkillLoadout.CircularCutId, BellatorSkillLoadout.GuardId },
+                run.SkillIds, "The real diagnostic run must retain the canonical CircularCut, Guard slot order.");
+
+            TextAsset skillSource = Resources.Load<TextAsset>("Luckbound/Data/Skills");
+            Assert.That(skillSource, Is.Not.Null,
+                "Guardian Bellator planning requires the existing Skills.json resource.");
+            if (skillSource == null) return null;
+            SkillCatalog catalog = SkillCatalogJsonLoader.Load(skillSource.text);
+            var loadout = new BellatorSkillLoadout(catalog, run.SkillIds);
+            CollectionAssert.AreEqual(run.SkillIds, loadout.SelectedSkillIds);
+
+            InputActionAsset actions = Resources.Load<InputActionAsset>(PlayerInputSource.DefaultResourcePath);
+            Assert.That(actions, Is.Not.Null,
+                "Guardian Bellator planning requires the existing runtime Player Input Actions resource.");
+            if (actions == null) return null;
+            InputActionMap playerMap = actions.FindActionMap("Player", false);
+            InputAction skill1 = playerMap == null ? null : playerMap.FindAction("Skill1", false);
+            InputAction skill2 = playerMap == null ? null : playerMap.FindAction("Skill2", false);
+            Assert.That(skill1 != null && skill1.bindings.Any(binding =>
+                string.Equals(binding.path, "<Keyboard>/k", StringComparison.OrdinalIgnoreCase)), Is.True,
+                "The real Skill1 input must retain its documented K keyboard binding.");
+            Assert.That(skill2 != null && skill2.bindings.Any(binding =>
+                string.Equals(binding.path, "<Keyboard>/l", StringComparison.OrdinalIgnoreCase)), Is.True,
+                "The real Skill2 input must retain its documented L keyboard binding.");
+
+            return new GuardianBellatorSkillPlan
+            {
+                CircularCut = loadout.Skill1,
+                Guard = loadout.Skill2
+            };
+        }
+
+        private static bool CanRequestGuardianBellatorSkill(PlayerMotor2D player, CustodianBoss2D boss,
+            Collider2D bossCollider, GuardianEscapeState escape, GuardianBellatorSkillState skillState,
+            long tick, long jumpUntil, long attackUntil, long dodgeUntil, long potionUntil)
+        {
+            if (player == null || boss == null || bossCollider == null || escape == null || skillState == null ||
+                boss.IsDead || player.IsDead || !player.IsBellator || player.IsStunned || escape.IsLatched ||
+                escape.SupportSinceTick >= 0 || tick < dodgeUntil || tick < potionUntil || tick < jumpUntil ||
+                tick < attackUntil || player.IsDodging || player.IsPreparingHealthPotion || player.IsCharging ||
+                player.IsPreparingBellatorCharge || player.IsPreparingBellatorSkill || player.IsAttacking ||
+                (player.SkillUses != null && player.SkillUses.IsPreparing) || skillState.KeyNeedsRelease ||
+                tick <= skillState.LastKeyUpTick)
+                return false;
+
+            long debounceTicks = Math.Max(0, skillState.LastSkillPreparationTicks) + 2L;
+            return tick - skillState.LastSkillRequestTick >= debounceTicks;
+        }
+
+        private static SkillDefinition SelectGuardianBellatorSkill(PlayerMotor2D player, CustodianBoss2D boss,
+            Collider2D bossCollider, GuardianBellatorSkillPlan skillPlan)
+        {
+            if (player == null || boss == null || bossCollider == null || skillPlan == null || boss.IsDead)
+                return null;
+
+            SkillDefinition guard = skillPlan.Guard;
+            if (boss.State == CustodianBehaviorState.Telegraphing && !player.IsBellatorGuardActive &&
+                boss.TelegraphTicksRemaining >= guard.PreparationTicks + 2 &&
+                player.IsBellatorSkillReady(guard.Id) && player.CurrentEnergy >= guard.EnergyCost)
+                return guard;
+
+            SkillDefinition circularCut = skillPlan.CircularCut;
+            if (!player.IsBellatorSkillReady(circularCut.Id) || player.CurrentEnergy < circularCut.EnergyCost)
+                return null;
+            Vector2 closestPoint = bossCollider.ClosestPoint(player.transform.position);
+            float radius = (float)circularCut.AreaRadius;
+            return Vector2.Distance(player.transform.position, closestPoint) <= radius ? circularCut : null;
+        }
+
+        private sealed class GuardianBellatorSkillPlan
+        {
+            public SkillDefinition CircularCut;
+            public SkillDefinition Guard;
+        }
+
+        private sealed class GuardianBellatorSkillState
+        {
+            public int CircularCutRequests;
+            public int GuardRequests;
+            public long LastSkillRequestTick = long.MinValue / 4;
+            public int LastSkillPreparationTicks;
+            public long LastKeyUpTick = -1;
+            public string LastRequestedSkillId = string.Empty;
+            public Key PendingKey;
+            public bool KeyNeedsRelease;
         }
 
         private sealed class GuardianEscapeGeometry
@@ -1086,6 +1227,7 @@ namespace Luckbound.Tests.PlayMode
         private static void MaybeReportGuardian(RouteContext context, F10GuardianRuntimeCoordinator coordinator,
             CustodianBoss2D boss, string stage, int frame, int facingTurnInputs, double started,
             ref double next, ref int count, GuardianEscapeGeometry geometry, GuardianEscapeState escape,
+            GuardianBellatorSkillPlan skillPlan, GuardianBellatorSkillState skillState,
             float supportVelocityThreshold)
         {
             double now = Time.realtimeSinceStartupAsDouble;
@@ -1094,11 +1236,13 @@ namespace Luckbound.Tests.PlayMode
             next = now + 8d;
             TestContext.WriteLine("Guardian periodic: sample=" + count + "; stage=" + stage + "; frame=" + frame +
                 "; elapsed=" + (now - started) + "; facingTurnInputs=" + facingTurnInputs + "; " +
-                DescribeGuardianState(context, coordinator, boss, geometry, escape, supportVelocityThreshold));
+                DescribeGuardianState(context, coordinator, boss, geometry, escape, skillPlan, skillState,
+                    supportVelocityThreshold));
         }
 
         private static string DescribeGuardianState(RouteContext context, F10GuardianRuntimeCoordinator coordinator,
             CustodianBoss2D boss, GuardianEscapeGeometry geometry, GuardianEscapeState escape,
+            GuardianBellatorSkillPlan skillPlan, GuardianBellatorSkillState skillState,
             float supportVelocityThreshold)
         {
             try
@@ -1136,7 +1280,8 @@ namespace Luckbound.Tests.PlayMode
                     "; escapePhase=" + (escape == null ? "<none>" : escape.Phase) +
                     "; escapeLatched=" + (escape != null && escape.IsLatched) +
                     "; escapeDirection=" + escapeDirection +
-                    "; escapeStartedTick=" + (escape == null ? -1 : escape.EscapeStartedTick);
+                    "; escapeStartedTick=" + (escape == null ? -1 : escape.EscapeStartedTick) +
+                    DescribeGuardianBellatorSkillState(context.Player, skillPlan, skillState);
                 if (boss == null) return state + "; boss=<none>";
                 return state + "; bossHP=" + boss.CurrentHealth + "; bossState=" + boss.State +
                     "; bossPhase=" + boss.Phase + "; bossPosition=" + boss.transform.position.ToString("F3") +
@@ -1146,6 +1291,28 @@ namespace Luckbound.Tests.PlayMode
             {
                 return "diagnosticUnavailable=" + exception.GetType().Name;
             }
+        }
+
+        private static string DescribeGuardianBellatorSkillState(PlayerMotor2D player,
+            GuardianBellatorSkillPlan skillPlan, GuardianBellatorSkillState skillState)
+        {
+            if (player == null) return "; bellatorSkillState=<player-unavailable>";
+            bool circularReady = skillPlan != null && player.IsBellatorSkillReady(skillPlan.CircularCut.Id);
+            bool guardReady = skillPlan != null && player.IsBellatorSkillReady(skillPlan.Guard.Id);
+            SkillUseOutcome outcome = player.LastBellatorCombatResult.SkillOutcome;
+            return "; skillRequests(circularCut=" + (skillState == null ? 0 : skillState.CircularCutRequests) +
+                ",guard=" + (skillState == null ? 0 : skillState.GuardRequests) + ")" +
+                "; skillLastRequest=" + (skillState == null ? "<none>" : skillState.LastRequestedSkillId) +
+                "; energy=" + player.CurrentEnergy + "/" + player.MaximumEnergy +
+                "; skillReady(circularCut=" + circularReady + ",guard=" + guardReady + ")" +
+                "; skillPreparing=" + (player.SkillUses != null && player.SkillUses.IsPreparing) +
+                "; preparingSkillId=" + (player.SkillUses == null ? string.Empty : player.SkillUses.PreparingSkillId) +
+                "; bellatorSkillPreparing=" + player.IsPreparingBellatorSkill +
+                "; guardActive=" + player.IsBellatorGuardActive +
+                "; skillActivations(circularCut=" + player.BellatorCircularCutActivationCount +
+                ",guard=" + player.BellatorGuardActivationCount + ",total=" + player.BellatorSkillActivationCount + ")" +
+                "; skillOutcome(status=" + outcome.Status + ",id=" + outcome.SkillId +
+                ",energySpent=" + outcome.EnergySpent + ",readyAtTick=" + outcome.ReadyAtTick + ")";
         }
 
         private static IEnumerator ExtractPhysically(RouteContext context, F10V6ResumeTestReceipt receipt)
