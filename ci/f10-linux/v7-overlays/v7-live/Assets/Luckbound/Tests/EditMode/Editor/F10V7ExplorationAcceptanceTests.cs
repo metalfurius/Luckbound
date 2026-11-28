@@ -807,7 +807,7 @@ namespace Luckbound.Tests.Editor
                 Is.EqualTo(JsonUtility.ToJson(saved.completedRoomResults)));
 
             string[] expectedClaims = (oldState.claimedRewardIds ?? Array.Empty<string>())
-                .Concat(new[] { context.CacheReward.GoldGrantId }).ToArray();
+                .Concat(new[] { context.CacheReward.GoldGrantId }).OrderBy(id => id, StringComparer.Ordinal).ToArray();
             CollectionAssert.AreEqual(expectedClaims, saved.claimedRewardIds);
             AssertNoDuplicateClaims(saved.claimedRewardIds, "E1 cache grant");
             Assert.That((saved.claimedRewardIds ?? Array.Empty<string>()).Count(id =>
@@ -885,7 +885,7 @@ namespace Luckbound.Tests.Editor
                 saved.visitedNodeIds, "The E1 exit must add exactly one Guardian visit.");
             Assert.That(saved.accumulatedRenown, Is.EqualTo(beforeState.accumulatedRenown + payout.Renown));
             CollectionAssert.AreEqual((beforeState.claimedRewardIds ?? Array.Empty<string>())
-                .Concat(new[] { payout.RenownGrantId }).ToArray(), saved.claimedRewardIds,
+                .Concat(new[] { payout.RenownGrantId }).OrderBy(id => id, StringComparer.Ordinal).ToArray(), saved.claimedRewardIds,
                 "Only E1's one room Renown claim may be added by exit.");
             AssertNoDuplicateClaims(saved.claimedRewardIds, "E1 room completion");
             Assert.That((saved.claimedRewardIds ?? Array.Empty<string>()).Count(id =>
