@@ -153,7 +153,7 @@ jobs:
             --source-inventory /luckbound/input/source-inventory.json \
             --route v7-export \
             --v7-linux-manifest /luckbound/linux-v7-overlay-manifest.json \
-            --v7-linux-manifest-sha256 dc59d3f68f72f4e63a33ba19036f7eb75398648850e536c05240389df9267935 \
+            --v7-linux-manifest-sha256 0b6132b5cb0dc029c29f164c8e4006620af84126e7696dba56fd82844c3a835a \
             --overlay-root /luckbound/v7-overlays \
             --temp-root /tmp/luckbound-run \
             --project-root /tmp/luckbound-run/project \

@@ -1512,7 +1512,10 @@ namespace Luckbound.App
             F10DiagnosticLinuxFileMetadata metadata = InspectRegularFile(path);
             string sha256 = HashFile(path);
             if (metadata.LinkCount != 1 || !string.Equals(sha256, BuiltInUniversalPackageJsonSha256, StringComparison.Ordinal))
+            {
+                ObserveRejectedV7PackageJson(root, path, metadata, sha256);
                 throw new InvalidDataException("URP package.json is not the exact measured SDK record or is hard-linked: " + path);
+            }
             V7PackageJsonContent document = JsonUtility.FromJson<V7PackageJsonContent>(File.ReadAllText(path, StrictUtf8));
             if (document == null || !string.Equals(document.name, BuiltInUniversalPackageName, StringComparison.Ordinal) ||
                 !string.Equals(document.version, BuiltInUniversalPackageVersion, StringComparison.Ordinal))
@@ -1525,6 +1528,89 @@ namespace Luckbound.App
                 identity = metadata.Identity,
                 linkCount = metadata.LinkCount
             };
+        }
+
+        private static void ObserveRejectedV7PackageJson(string root, string path,
+            F10DiagnosticLinuxFileMetadata metadata, string sha256)
+        {
+            // Rejected bytes remain rejected. This bounded log is diagnostic evidence only.
+            try
+            {
+                bool hashMismatch = !string.Equals(sha256, BuiltInUniversalPackageJsonSha256, StringComparison.Ordinal);
+                Debug.Log("F10 V7 rejected package.json metadata: path=" + path + "; root=" + root +
+                    "; sha256=" + sha256 + "; length=" + metadata.Length + "; linkCount=" + metadata.LinkCount +
+                    "; identity=" + metadata.Identity + "; hashMismatch=" + hashMismatch +
+                    "; linkMismatch=" + (metadata.LinkCount != 1));
+                ObserveRejectedV7PackageFiles(root);
+                if (!hashMismatch || metadata.LinkCount != 1 || metadata.Length < 0 || metadata.Length > 65536)
+                {
+                    Debug.Log("F10 V7 rejected package.json capture omitted: hashMatchedOrLinksOrSize");
+                    return;
+                }
+                byte[] bytes = new byte[65537];
+                int count = 0;
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    while (count < bytes.Length)
+                    {
+                        int read = stream.Read(bytes, count, bytes.Length - count);
+                        if (read == 0) break;
+                        count += read;
+                    }
+                }
+                if (count > 65536)
+                {
+                    Debug.Log("F10 V7 rejected package.json capture omitted: boundedReadExceeded");
+                    return;
+                }
+                string capturedSha;
+                using (SHA256 digest = SHA256.Create())
+                    capturedSha = ToLowerHex(digest.ComputeHash(bytes, 0, count));
+                EnsurePlainFileAndAncestors(path);
+                F10DiagnosticLinuxFileMetadata after = InspectRegularFile(path);
+                if (count != metadata.Length || after.Length != metadata.Length ||
+                    after.LinkCount != metadata.LinkCount || after.Identity != metadata.Identity ||
+                    !string.Equals(capturedSha, sha256, StringComparison.Ordinal))
+                {
+                    Debug.Log("F10 V7 rejected package.json capture omitted: captureChanged");
+                    return;
+                }
+                Debug.Log("F10 V7 rejected package.json capture: length=" + count + "; sha256=" + capturedSha +
+                    "; base64=" + Convert.ToBase64String(bytes, 0, count));
+            }
+            catch (Exception exception)
+            {
+                // Even diagnostic failure must return to the original rejection branch.
+                try { Debug.Log("F10 V7 rejected package.json capture omitted: diagnosticFailure=" + exception.GetType().Name); }
+                catch (Exception) { }
+            }
+        }
+
+        private static void ObserveRejectedV7PackageFiles(string root)
+        {
+            foreach (string relative in new[]
+            {
+                "Runtime/Materials/Sprite-Lit-Default.mat",
+                "Runtime/Materials/Sprite-Lit-Default.mat.meta",
+                "Shaders/2D/Sprite-Lit-Default.shader",
+                "Shaders/2D/Sprite-Lit-Default.shader.meta"
+            })
+            {
+                try
+                {
+                    string path = Path.Combine(root, relative);
+                    EnsurePlainFileAndAncestors(path);
+                    F10DiagnosticLinuxFileMetadata metadata = InspectRegularFile(path);
+                    string sha256 = HashFile(path);
+                    Debug.Log("F10 V7 rejected package file metadata: path=" + path + "; sha256=" + sha256 +
+                        "; length=" + metadata.Length + "; linkCount=" + metadata.LinkCount + "; identity=" + metadata.Identity);
+                }
+                catch (Exception exception)
+                {
+                    try { Debug.Log("F10 V7 rejected package file metadata omitted: relative=" + relative + "; error=" + exception.GetType().Name); }
+                    catch (Exception) { }
+                }
+            }
         }
 
         private static void ValidateV7PackageJson(F10DiagnosticLinuxPackageJsonFile row, string root,
