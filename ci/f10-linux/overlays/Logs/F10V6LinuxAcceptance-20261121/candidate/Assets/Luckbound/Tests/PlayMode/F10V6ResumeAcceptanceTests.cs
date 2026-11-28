@@ -747,8 +747,14 @@ namespace Luckbound.Tests.PlayMode
         {
             AssertNode(context, GuardianNode, "Custodian entry");
             RoomLifetimeScope scope = context.Runner.Composition.RoomTransitions.ActiveScope;
+            Collider2D playerCollider = RequireSingleRootActorCollider(context.Player.gameObject, "player");
+            float entryX = playerCollider.bounds.center.x;
+            float supportVelocityThreshold = CalculateGuardianSupportVelocityThreshold();
+            var escape = new GuardianEscapeState();
+            GuardianEscapeGeometry geometry = null;
             F10GuardianRuntimeCoordinator coordinator = null;
             CustodianBoss2D boss = null;
+            Collider2D bossCollider = null;
             double observationStart = Time.realtimeSinceStartupAsDouble;
             double nextObservation = observationStart;
             int observations = 0, facingTurnInputs = 0;
@@ -767,17 +773,23 @@ namespace Luckbound.Tests.PlayMode
                     boss = bindings.SingleOrDefault(binding => binding.CustodianBoss != null)?.CustodianBoss;
                     if (boss != null)
                     {
+                        bossCollider = RequireSingleRootActorCollider(boss.gameObject, "Custodian");
+                        geometry = CaptureGuardianEscapeGeometry(scope, playerCollider, entryX);
                         MaybeReportGuardian(context, coordinator, boss, "setup", frame, facingTurnInputs,
-                            observationStart, ref nextObservation, ref observations);
+                            observationStart, ref nextObservation, ref observations, geometry, escape,
+                            supportVelocityThreshold);
                         break;
                     }
                 }
                 MaybeReportGuardian(context, coordinator, boss, "setup", frame, facingTurnInputs,
-                    observationStart, ref nextObservation, ref observations);
+                    observationStart, ref nextObservation, ref observations, geometry, escape,
+                    supportVelocityThreshold);
             }
             Assert.That(coordinator, Is.Not.Null);
             Assert.That(coordinator.RuntimeStatus, Is.EqualTo(RoomEncounterRuntimeStatus.Armed));
             Assert.That(boss, Is.Not.Null);
+            Assert.That(bossCollider, Is.Not.Null);
+            Assert.That(geometry, Is.Not.Null);
             Assert.That(boss.IsDead, Is.False);
 
             long lastTick = -1, lastAttack = -1000, lastJump = -1000, lastDodge = -1000, lastPotion = -1000;
@@ -792,7 +804,8 @@ namespace Luckbound.Tests.PlayMode
                 if (boss != null) physicallyDefeated |= boss.IsDead && boss.CurrentHealth == 0 && boss.MeleeImpactCount > 0;
                 if (CurrentNode(context) != GuardianNode) break;
                 MaybeReportGuardian(context, coordinator, boss, "combat", frame, facingTurnInputs,
-                    observationStart, ref nextObservation, ref observations);
+                    observationStart, ref nextObservation, ref observations, geometry, escape,
+                    supportVelocityThreshold);
                 if (coordinator.RuntimeStatus != RoomEncounterRuntimeStatus.Armed || boss == null)
                 {
                     stalledFrames = 0;
@@ -807,11 +820,60 @@ namespace Luckbound.Tests.PlayMode
                 stalledFrames = 0;
                 lastTick = tick;
                 Assert.That(context.Player.IsDead, Is.False, "The player died during Custodian combat." +
-                    (context.Player.IsDead ? " " + DescribeGuardianState(context, coordinator, boss) : string.Empty));
+                    (context.Player.IsDead ? " " + DescribeGuardianState(context, coordinator, boss,
+                        geometry, escape, supportVelocityThreshold) : string.Empty));
                 receivedHits = boss.SuccessfulPlayerHitCount;
-                if (boss.IsDead) continue;
+                if (boss.IsDead)
+                {
+                    escape.SupportSinceTick = -1;
+                    continue;
+                }
+
+                Bounds playerBounds = playerCollider.bounds;
+                Bounds bossBounds = bossCollider.bounds;
+                Vector2 playerVelocity = context.Player.Velocity;
+                bool horizontalBoundsOverlap = playerBounds.min.x < bossBounds.max.x &&
+                    playerBounds.max.x > bossBounds.min.x;
+                bool supportBand = playerBounds.min.y >= bossBounds.center.y &&
+                    playerBounds.min.y <= bossBounds.max.y + geometry.ContactMargin;
+                bool lowVelocity = Mathf.Abs(playerVelocity.x) <= supportVelocityThreshold &&
+                    Mathf.Abs(playerVelocity.y) <= supportVelocityThreshold;
+                bool supportCandidate = !context.Player.IsGrounded && horizontalBoundsOverlap &&
+                    supportBand && lowVelocity;
+                if (supportCandidate)
+                {
+                    if (escape.SupportSinceTick < 0)
+                    {
+                        escape.SupportSinceTick = tick;
+                        if (!escape.IsLatched) escape.Phase = "SupportCandidate";
+                    }
+
+                    long supportTicks = tick - escape.SupportSinceTick;
+                    if (!escape.IsLatched && supportTicks >= 6)
+                    {
+                        escape.Direction = ChooseGuardianEscapeDirection(playerBounds, bossBounds, geometry);
+                        escape.IsLatched = true;
+                        escape.EscapeStartedTick = tick;
+                        escape.Phase = escape.Direction < 0 ? "ReturningToEntryLeft" : "ReturningToEntryRight";
+                        attackUntil = -1;
+                        jumpUntil = -1;
+                    }
+                }
+                else
+                {
+                    escape.SupportSinceTick = -1;
+                    if (!escape.IsLatched && escape.Phase == "SupportCandidate")
+                        escape.Phase = "Idle";
+                }
+
+                if (escape.IsLatched && context.Player.IsGrounded)
+                {
+                    escape.IsLatched = false;
+                    escape.Phase = "Recovered";
+                }
+
                 float dx = boss.transform.position.x - context.Player.transform.position.x;
-                if (boss.State == CustodianBehaviorState.Telegraphing && boss.TelegraphTicksRemaining <= 10 &&
+                if (!escape.IsLatched && boss.State == CustodianBehaviorState.Telegraphing && boss.TelegraphTicksRemaining <= 10 &&
                     context.Player.IsGrounded && tick - lastJump >= 45)
                 {
                     lastJump = tick;
@@ -825,23 +887,26 @@ namespace Luckbound.Tests.PlayMode
                     lastDodge = tick;
                     dodgeUntil = tick + 1;
                 }
-                float move = tick < dodgeUntil ? (dx >= 0f ? -1f : 1f) :
+                bool dodgeCommandActive = tick < dodgeUntil;
+                float move = dodgeCommandActive ? (dx >= 0f ? -1f : 1f) :
+                    escape.IsLatched ? escape.Direction :
                     Mathf.Abs(dx) > 1.4f ? (dx > 0f ? 1f : -1f) : 0f;
-                if (tick >= dodgeUntil && move == 0f && context.Player.FacingDirection * dx < 0f)
+                if (!dodgeCommandActive && !escape.IsLatched && move == 0f &&
+                    context.Player.FacingDirection * dx < 0f)
                 {
                     move = dx > 0f ? 1f : -1f;
                     facingTurnInputs++;
                 }
                 SetKey(context, Key.A, move < 0f);
                 SetKey(context, Key.D, move > 0f);
-                SetKey(context, Key.Space, tick < jumpUntil);
+                SetKey(context, Key.Space, !escape.IsLatched && tick < jumpUntil);
                 SetKey(context, Key.LeftShift, tick < dodgeUntil);
-                if (Mathf.Abs(dx) <= 1.9f && tick - lastAttack >= 27)
+                if (!escape.IsLatched && Mathf.Abs(dx) <= 1.9f && tick - lastAttack >= 27)
                 {
                     lastAttack = tick;
                     attackUntil = tick + 1;
                 }
-                SetKey(context, Key.J, tick < attackUntil);
+                SetKey(context, Key.J, !escape.IsLatched && tick < attackUntil);
                 if (context.Player.CurrentHealth <= 55 && context.Player.HealthPotionCharges > 0 &&
                     !context.Player.IsPreparingHealthPotion && tick - lastPotion >= 60)
                 {
@@ -859,9 +924,169 @@ namespace Luckbound.Tests.PlayMode
             TestContext.WriteLine("Custodian physical result: jump inputs=" + jumpInputs + "; successful hits received=" + receivedHits + "; facing turn inputs=" + facingTurnInputs + ".");
         }
 
+        private sealed class GuardianEscapeGeometry
+        {
+            public float EntryX;
+            public float InnerLeftX;
+            public float InnerRightX;
+            public float MinimumPlayerCenterX;
+            public float MaximumPlayerCenterX;
+            public float ContactMargin;
+        }
+
+        private sealed class GuardianEscapeState
+        {
+            public long SupportSinceTick = -1;
+            public long EscapeStartedTick = -1;
+            public int Direction;
+            public bool IsLatched;
+            public string Phase = "Idle";
+        }
+
+        private static Collider2D RequireSingleRootActorCollider(GameObject actor, string actorName)
+        {
+            Assert.That(actor, Is.Not.Null, actorName + " actor root is required for Guardian geometry.");
+            Collider2D[] colliders = actor.GetComponents<Collider2D>();
+            Assert.That(colliders.Length, Is.EqualTo(1),
+                actorName + " must expose exactly one real root collider for Guardian geometry.");
+            Collider2D collider = colliders[0];
+            Assert.That(collider, Is.TypeOf<CapsuleCollider2D>(),
+                actorName + " root collider must match the exact V6 capsule prefab shape.");
+            Assert.That(collider.enabled && !collider.isTrigger, Is.True,
+                actorName + " root collider must be enabled and solid during the physical fight.");
+            return collider;
+        }
+
+        private static float CalculateGuardianSupportVelocityThreshold()
+        {
+            float fixedDeltaTime = Time.fixedDeltaTime;
+            float contactOffset = Physics2D.defaultContactOffset;
+            Assert.That(IsFinite(fixedDeltaTime) && fixedDeltaTime > 0f, Is.True,
+                "Guardian support detection requires a finite positive fixed timestep; fixedDeltaTime=" + fixedDeltaTime + ".");
+            Assert.That(IsFinite(contactOffset) && contactOffset >= 0f, Is.True,
+                "Guardian support detection requires a finite nonnegative Physics2D contact offset; defaultContactOffset=" + contactOffset + ".");
+
+            float threshold = 4f * Mathf.Max(contactOffset, Mathf.Epsilon) / fixedDeltaTime;
+            Assert.That(IsFinite(threshold) && threshold > 0f, Is.True,
+                "Guardian support velocity threshold is not finite and positive.");
+            return threshold;
+        }
+
+        private static GuardianEscapeGeometry CaptureGuardianEscapeGeometry(RoomLifetimeScope scope,
+            Collider2D playerCollider, float entryX)
+        {
+            Assert.That(scope, Is.Not.Null, "Guardian escape geometry requires the active room scope.");
+            BoxCollider2D leftWall = RequireGuardianBoundary(scope, F10GuardianPhysicalBoundaryInstaller.LeftWallName);
+            BoxCollider2D rightWall = RequireGuardianBoundary(scope, F10GuardianPhysicalBoundaryInstaller.RightWallName);
+            Bounds leftBounds = leftWall.bounds;
+            Bounds rightBounds = rightWall.bounds;
+            Assert.That(AreFinite(leftBounds) && AreFinite(rightBounds), Is.True,
+                "Guardian side-wall bounds must be finite before selecting a real escape direction.");
+
+            float innerLeft = leftBounds.max.x;
+            float innerRight = rightBounds.min.x;
+            Assert.That(innerLeft < innerRight, Is.True,
+                "Guardian physical side walls have no ordered interior interval: leftInner=" + innerLeft + "; rightInner=" + innerRight + ".");
+
+            float contactMargin = Mathf.Max(Physics2D.defaultContactOffset, Mathf.Epsilon);
+            float halfWidth = playerCollider.bounds.extents.x;
+            float minimumPlayerCenterX = innerLeft + halfWidth + contactMargin;
+            float maximumPlayerCenterX = innerRight - halfWidth - contactMargin;
+            Assert.That(IsFinite(contactMargin) && IsFinite(halfWidth) && halfWidth > 0f &&
+                IsFinite(minimumPlayerCenterX) && IsFinite(maximumPlayerCenterX) &&
+                minimumPlayerCenterX <= maximumPlayerCenterX, Is.True,
+                "Guardian arena has no finite player-center interval using actual wall and capsule bounds.");
+            Assert.That(IsFinite(entryX) && entryX >= minimumPlayerCenterX && entryX <= maximumPlayerCenterX,
+                Is.True, "Captured Guardian entry X is outside the actual player-fit interval: entryX=" + entryX +
+                    "; validCenterX=" + minimumPlayerCenterX + ".." + maximumPlayerCenterX + ".");
+
+            return new GuardianEscapeGeometry
+            {
+                EntryX = entryX,
+                InnerLeftX = innerLeft,
+                InnerRightX = innerRight,
+                MinimumPlayerCenterX = minimumPlayerCenterX,
+                MaximumPlayerCenterX = maximumPlayerCenterX,
+                ContactMargin = contactMargin
+            };
+        }
+
+        private static BoxCollider2D RequireGuardianBoundary(RoomLifetimeScope scope, string name)
+        {
+            Transform wallTransform = scope.transform.Find(name);
+            Assert.That(wallTransform, Is.Not.Null,
+                "Guardian escape requires the actual scope-owned boundary " + name + ".");
+            if (wallTransform == null) return null;
+
+            BoxCollider2D[] boxColliders = wallTransform.GetComponents<BoxCollider2D>();
+            Collider2D[] colliders = wallTransform.GetComponents<Collider2D>();
+            int groundLayer = LayerMask.NameToLayer("Ground");
+            Assert.That(ReferenceEquals(wallTransform.parent, scope.transform) &&
+                boxColliders.Length == 1 && colliders.Length == 1 &&
+                boxColliders[0].enabled && !boxColliders[0].isTrigger && wallTransform.gameObject.layer == groundLayer,
+                Is.True, "Guardian boundary " + name + " must be one enabled solid Ground-layer BoxCollider2D directly owned by the active scope.");
+            return boxColliders[0];
+        }
+
+        private static int ChooseGuardianEscapeDirection(Bounds playerBounds, Bounds bossBounds,
+            GuardianEscapeGeometry geometry)
+        {
+            float halfWidth = playerBounds.extents.x;
+            float leftReleaseCenter = bossBounds.min.x - halfWidth - geometry.ContactMargin;
+            float rightReleaseCenter = bossBounds.max.x + halfWidth + geometry.ContactMargin;
+            bool leftFits = IsFinite(leftReleaseCenter) && leftReleaseCenter >= geometry.MinimumPlayerCenterX &&
+                leftReleaseCenter <= geometry.MaximumPlayerCenterX;
+            bool rightFits = IsFinite(rightReleaseCenter) && rightReleaseCenter >= geometry.MinimumPlayerCenterX &&
+                rightReleaseCenter <= geometry.MaximumPlayerCenterX;
+            float entryDelta = geometry.EntryX - playerBounds.center.x;
+
+            if (entryDelta < 0f && leftFits) return -1;
+            if (entryDelta > 0f && rightFits) return 1;
+            if (entryDelta < 0f && rightFits) return 1;
+            if (entryDelta > 0f && leftFits) return -1;
+            if (entryDelta == 0f && leftFits && rightFits)
+            {
+                float leftFreeSpace = leftReleaseCenter - geometry.MinimumPlayerCenterX;
+                float rightFreeSpace = geometry.MaximumPlayerCenterX - rightReleaseCenter;
+                return leftFreeSpace >= rightFreeSpace ? -1 : 1;
+            }
+            if (entryDelta == 0f && leftFits) return -1;
+            if (entryDelta == 0f && rightFits) return 1;
+
+            Assert.Fail("Guardian tactical escape cannot free the boss bounds inside the real arena. " +
+                "entryX=" + geometry.EntryX + "; playerBounds=" + DescribeBounds(playerBounds) +
+                "; bossBounds=" + DescribeBounds(bossBounds) + "; innerWalls=" + geometry.InnerLeftX + ".." +
+                geometry.InnerRightX + "; validCenterX=" + geometry.MinimumPlayerCenterX + ".." +
+                geometry.MaximumPlayerCenterX + "; leftReleaseCenter=" + leftReleaseCenter +
+                "; rightReleaseCenter=" + rightReleaseCenter + ".");
+            return 0;
+        }
+
+        private static bool AreFinite(Bounds bounds)
+        {
+            return IsFinite(bounds.min.x) && IsFinite(bounds.min.y) && IsFinite(bounds.min.z) &&
+                IsFinite(bounds.max.x) && IsFinite(bounds.max.y) && IsFinite(bounds.max.z);
+        }
+
+        private static bool IsFinite(float value)
+        {
+            return !float.IsNaN(value) && !float.IsInfinity(value);
+        }
+
+        private static string DescribeBounds(Collider2D collider)
+        {
+            return collider == null ? "<none>" : DescribeBounds(collider.bounds);
+        }
+
+        private static string DescribeBounds(Bounds bounds)
+        {
+            return "min=" + bounds.min.ToString("F3") + ",max=" + bounds.max.ToString("F3");
+        }
+
         private static void MaybeReportGuardian(RouteContext context, F10GuardianRuntimeCoordinator coordinator,
             CustodianBoss2D boss, string stage, int frame, int facingTurnInputs, double started,
-            ref double next, ref int count)
+            ref double next, ref int count, GuardianEscapeGeometry geometry, GuardianEscapeState escape,
+            float supportVelocityThreshold)
         {
             double now = Time.realtimeSinceStartupAsDouble;
             if (count >= 16 || now < next) return;
@@ -869,14 +1094,28 @@ namespace Luckbound.Tests.PlayMode
             next = now + 8d;
             TestContext.WriteLine("Guardian periodic: sample=" + count + "; stage=" + stage + "; frame=" + frame +
                 "; elapsed=" + (now - started) + "; facingTurnInputs=" + facingTurnInputs + "; " +
-                DescribeGuardianState(context, coordinator, boss));
+                DescribeGuardianState(context, coordinator, boss, geometry, escape, supportVelocityThreshold));
         }
 
         private static string DescribeGuardianState(RouteContext context, F10GuardianRuntimeCoordinator coordinator,
-            CustodianBoss2D boss)
+            CustodianBoss2D boss, GuardianEscapeGeometry geometry, GuardianEscapeState escape,
+            float supportVelocityThreshold)
         {
             try
             {
+                Collider2D playerCollider = context.Player == null ? null : context.Player.GetComponent<Collider2D>();
+                Collider2D bossCollider = boss == null ? null : boss.GetComponent<Collider2D>();
+                long supportTicks = escape == null || escape.SupportSinceTick < 0 ? 0 :
+                    Math.Max(0L, context.Player.SimulationTick - escape.SupportSinceTick);
+                string escapeDirection = escape == null || escape.Direction == 0 ? "None" :
+                    escape.Direction < 0 ? "Left" : "Right";
+                bool touchingBoss = playerCollider != null && bossCollider != null &&
+                    playerCollider.enabled && bossCollider.enabled && playerCollider.IsTouching(bossCollider);
+                string entry = geometry == null ? "<unavailable>" : geometry.EntryX.ToString("F3");
+                string arenaBounds = geometry == null ? "<unavailable>" :
+                    geometry.InnerLeftX.ToString("F3") + ".." + geometry.InnerRightX.ToString("F3");
+                string allowedCenterBounds = geometry == null ? "<unavailable>" :
+                    geometry.MinimumPlayerCenterX.ToString("F3") + ".." + geometry.MaximumPlayerCenterX.ToString("F3");
                 string state = "runtime=" + (coordinator == null ? "<none>" : coordinator.RuntimeStatus.ToString()) +
                     "; playerTick=" + context.Player.SimulationTick + "; playerHP=" + context.Player.CurrentHealth +
                     "; playerPosition=" + context.Player.transform.position.ToString("F3") +
@@ -884,6 +1123,20 @@ namespace Luckbound.Tests.PlayMode
                     "; dodgeReady=" + context.Player.IsDodgeReady + "; potions=" + context.Player.HealthPotionCharges +
                     "; commandMove=" + context.Player.LastConsumedCommand.MoveX +
                     "; commandPressed=" + context.Player.LastConsumedCommand.Pressed;
+                state += "; playerVelocity=" + context.Player.Velocity.ToString("F3") +
+                    "; playerBodyBounds=" + DescribeBounds(playerCollider) +
+                    "; bossBodyBounds=" + DescribeBounds(bossCollider) +
+                    "; touchingBoss=" + touchingBoss + "; entryX=" + entry +
+                    "; innerWallX=" + arenaBounds + "; allowedPlayerCenterX=" + allowedCenterBounds +
+                    "; escapeContactMargin=" + (geometry == null ? "<unavailable>" : geometry.ContactMargin.ToString("F3")) +
+                    "; fixedDeltaTime=" + Time.fixedDeltaTime.ToString("F6") +
+                    "; defaultContactOffset=" + Physics2D.defaultContactOffset.ToString("F3") +
+                    "; supportSinceTick=" + (escape == null ? -1 : escape.SupportSinceTick) +
+                    "; supportTicks=" + supportTicks + "; supportVelocityThreshold=" + supportVelocityThreshold.ToString("F3") +
+                    "; escapePhase=" + (escape == null ? "<none>" : escape.Phase) +
+                    "; escapeLatched=" + (escape != null && escape.IsLatched) +
+                    "; escapeDirection=" + escapeDirection +
+                    "; escapeStartedTick=" + (escape == null ? -1 : escape.EscapeStartedTick);
                 if (boss == null) return state + "; boss=<none>";
                 return state + "; bossHP=" + boss.CurrentHealth + "; bossState=" + boss.State +
                     "; bossPhase=" + boss.Phase + "; bossPosition=" + boss.transform.position.ToString("F3") +
