@@ -326,6 +326,8 @@ namespace Luckbound.App
     /// </summary>
     internal static class F10DiagnosticLinuxRuntimeEvidenceReader
     {
+        private static long _v7OpeningTimingInvocationCount;
+
         internal const string ReceiptRelativePath = "Logs/F10V6Resume-20261120/ci-linux-diagnostic.json";
         internal const string MaterializationReceiptRelativePath = "Logs/F10V6Resume-20261120/materialization-linux-diagnostic.json";
         internal const string LinuxOverlayManifestRelativePath = "Logs/F10V6LinuxAcceptance-20261121/linux-overlay-manifest.json";
@@ -513,11 +515,51 @@ namespace Luckbound.App
         /// </summary>
         internal static F10DiagnosticLinuxV7ExportEvidence ValidateForV7Opening(string projectRoot)
         {
+            long id = System.Threading.Interlocked.Increment(ref _v7OpeningTimingInvocationCount);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            long preflightTicks = 0;
+            long inventoryTicks = 0;
+            bool succeeded = false;
+            try
+            {
+                F10DiagnosticLinuxV7ExportEvidence result = ValidateForV7OpeningCore(projectRoot,
+                    ref preflightTicks, ref inventoryTicks);
+                succeeded = true;
+                return result;
+            }
+            finally
+            {
+                clock.Stop();
+                if (id <= 128)
+                {
+                    try
+                    {
+                        UnityEngine.Debug.LogFormat(UnityEngine.LogType.Log,
+                            UnityEngine.LogOption.NoStacktrace, null, "{0}",
+                            string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                                "F10V7.ValidateForV7Opening id={0} outcome={1} totalTicks={2} frequency={3} preflightTicks={4} inventoryTicks={5} otherTicks={6}",
+                                id, succeeded ? "success" : "failure", clock.ElapsedTicks,
+                                System.Diagnostics.Stopwatch.Frequency, preflightTicks, inventoryTicks,
+                                clock.ElapsedTicks - preflightTicks - inventoryTicks));
+                    }
+                    catch
+                    {
+                    }
+                }
+            }
+        }
+
+        private static F10DiagnosticLinuxV7ExportEvidence ValidateForV7OpeningCore(string projectRoot,
+            ref long preflightTicks, ref long inventoryTicks)
+        {
             EnsureLinuxRuntime();
             string root = CanonicalPath(projectRoot);
             EnsureExistingDirectoryAndAncestorsArePlain(root);
             RejectV6ReceiptsAsV7Authority(root);
-            F10DiagnosticLinuxV7ExportEvidence preflightEvidence = ReadAndValidateV7Preflight(root);
+            F10DiagnosticLinuxV7ExportEvidence preflightEvidence;
+            var phaseClock = System.Diagnostics.Stopwatch.StartNew();
+            try { preflightEvidence = ReadAndValidateV7Preflight(root); }
+            finally { phaseClock.Stop(); preflightTicks = phaseClock.ElapsedTicks; }
             F10DiagnosticLinuxV7PreflightReceipt preflight = preflightEvidence.Preflight;
             string receiptPath = ProjectPath(root, V7ExportReceiptRelativePath);
             EnsurePlainFileAndAncestors(receiptPath);
@@ -550,7 +592,9 @@ namespace Luckbound.App
             IDictionary<string, F10DiagnosticLinuxInventoryFile> after = ValidateInventoryShape(receipt.finalInventory);
             if (!string.Equals(ComputeInventorySha256(receipt.finalInventory), receipt.finalInventorySha256, StringComparison.Ordinal))
                 throw new InvalidDataException("The V7 final inventory digest does not match its measured rows.");
-            VerifyWholeProjectInventory(root, after);
+            phaseClock.Restart();
+            try { VerifyWholeProjectInventory(root, after); }
+            finally { phaseClock.Stop(); inventoryTicks = phaseClock.ElapsedTicks; }
 
             HashSet<string> generatedPaths = V7GeneratedPaths();
             var addedPaths = new HashSet<string>(after.Keys.Except(before.Keys, StringComparer.Ordinal), StringComparer.Ordinal);

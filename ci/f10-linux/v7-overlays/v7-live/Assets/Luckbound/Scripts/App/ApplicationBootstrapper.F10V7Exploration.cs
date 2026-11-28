@@ -137,6 +137,40 @@ namespace Luckbound.App
             }
         }
 
+        private bool TryAcquireF10V7ExplorationPauseLease(
+            ExpeditionGameplayComposition owner, F10V7SessionInitializationBinding binding,
+            ExpeditionSessionReadinessRegistration registration, long expectedRevision,
+            out IDisposable lease, out string error)
+        {
+            lease = null;
+            error = string.Empty;
+            if (!Application.isPlaying || !ReferenceEquals(_instance, this) ||
+                !ReferenceEquals(ApplicationBootstrapper.Instance, this) || owner == null ||
+                !owner.isActiveAndEnabled || !owner.IsReady || binding == null || registration == null ||
+                registration.IsDisposed || !ReferenceEquals(registration.Owner, owner) ||
+                !ReferenceEquals(registration.Application, this) ||
+                !ReferenceEquals(registration.V7InitializationBinding, binding) ||
+                !binding.IsOwnedBy(this, owner) || !binding.IsCurrentFor(this, owner) ||
+                expectedRevision != ActiveExpeditionRevision ||
+                !IsCurrentV7PublishedSession(binding, registration, expectedRevision) ||
+                !ReferenceEquals(_expeditionSimulationPauseLeaseProviderOwner, owner) ||
+                _expeditionSimulationPauseLeaseProvider == null)
+            {
+                error = "The exact V7 E1 App owner does not have its current simulation pause lease provider.";
+                return false;
+            }
+
+            try { lease = _expeditionSimulationPauseLeaseProvider(); }
+            catch (Exception exception)
+            {
+                error = "The V7 E1 simulation could not be paused: " + exception.Message;
+                return false;
+            }
+            if (lease != null) return true;
+            error = "The V7 E1 simulation pause provider returned no lease.";
+            return false;
+        }
+
         private bool TryValidateCurrentF10V7ExplorationPlan(
             F10V7SessionInitializationBinding binding, ExpeditionRunConfiguration run,
             F10V7ExpeditionReadProjection projection, out string error)
@@ -494,7 +528,8 @@ namespace Luckbound.App
                 if (hasClaim || transactionPresent || exactTransaction)
                     return FailF10V7Exploration("The saved cache claim and deterministic inventory transaction are partial or inconsistent.", out error);
 
-                if (!TryAcquireExpeditionSimulationPauseLease(out lease, out error)) return false;
+                if (!TryAcquireF10V7ExplorationPauseLease(owner, binding, registration, revision,
+                        out lease, out error)) return false;
                 if (!TryValidateF10V7ExplorationAttachment(owner, cachePrefab,
                         out F10V7SessionInitializationBinding pausedBinding,
                         out ExpeditionReadinessCompositionView pausedView,
@@ -607,7 +642,8 @@ namespace Luckbound.App
                 if (!ReferenceEquals(_expeditionSimulationPauseLeaseProviderOwner, owner) ||
                     _expeditionSimulationPauseLeaseProvider == null)
                     return FailF10V7Exploration("The exact E1 composition does not own the simulation pause provider.", out error);
-                if (!TryAcquireExpeditionSimulationPauseLease(out lease, out error)) return false;
+                if (!TryAcquireF10V7ExplorationPauseLease(owner, binding, registration, revision,
+                        out lease, out error)) return false;
                 if (!TryValidateF10V7ExplorationAttachment(owner, cachePrefab,
                         out binding, out view, out projection, out sourceJson, out revision, out error)) return false;
 
