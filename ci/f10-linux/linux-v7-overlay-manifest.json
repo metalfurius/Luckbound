@@ -290,6 +290,24 @@
       "source": "v7-live/Assets/Luckbound/Editor/F10TechnicalProjectileInputGenerator.cs.meta",
       "sha256": "421efb9276aedbea903831df1b23d8b4e1379218cce9cddbd4bb95458506ca67",
       "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Prefabs/CombatArena/F10TechnicalProjectile.prefab",
+      "source": "v7-live/Assets/Luckbound/Prefabs/CombatArena/F10TechnicalProjectile.prefab",
+      "sha256": "b98c2161bf8a74aadc7a42a46a3be2b38e3db652cdc141c24f7a242b8ed38faa",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Prefabs/CombatArena/F10TechnicalProjectile.prefab.meta",
+      "source": "v7-live/Assets/Luckbound/Prefabs/CombatArena/F10TechnicalProjectile.prefab.meta",
+      "sha256": "f0c2bcf22cb4353d55742a682a86b2376ff657727302f0057715091072a6cc0c",
+      "preimageSha256": null
+    },
+    {
+      "destination": "Assets/Luckbound/Tests/EditMode/Editor/Luckbound.Editor.Tests.asmdef",
+      "source": "v7-live/Assets/Luckbound/Tests/EditMode/Editor/Luckbound.Editor.Tests.asmdef",
+      "sha256": "340bc9ac84059b84ad076db47d2a4724500219675f285ce139d7b5a1840fb14d",
+      "preimageSha256": "dd8f5893870b079150b7c6085e6f5b72e7efe3e88d8681b6ba68ebdd1bf1e6db"
     }
   ],
   "deletions": [
