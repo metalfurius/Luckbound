@@ -407,6 +407,8 @@ namespace Luckbound.App
                         scope.ResultJson, candidateInventory, expectedBaseInventorySnapshotJson,
                         capturedCommonCandidate, out PinnedProfileCandidateV7 candidate, out error))
                     return false;
+                if (!TryCompleteCapturedV7TutorialCheckpoint(candidate, openingEnvelope, binding,
+                        publication, capturedCommonCandidate, out error)) return false;
 
                 pending = new PendingF10V7TutorialAdvance
                 {
@@ -485,6 +487,91 @@ namespace Luckbound.App
                         ? "Pre-write cleanup failed; the exact owner and App gate remain retained. " + cleanupError.Message
                         : error + " Pre-write cleanup also failed; the exact owner and App gate remain retained. " + cleanupError.Message;
                 }
+            }
+        }
+
+        private bool TryCompleteCapturedV7TutorialCheckpoint(PinnedProfileCandidateV7 candidate,
+            ProfileSaveEnvelopeV7 openingEnvelope, F10V7SessionInitializationBinding binding,
+            ExpeditionReadinessPreparedPublication publication, ExpeditionSaveData capturedCommonCandidate,
+            out string error)
+        {
+            error = string.Empty;
+            try
+            {
+                if (candidate == null || openingEnvelope == null || binding == null || publication == null ||
+                    capturedCommonCandidate == null ||
+                    !ReferenceEquals(publication.CandidateSave, capturedCommonCandidate))
+                    return Fail("The captured V7 Tutorial candidate no longer matches its exact prepared publication.", out error);
+
+                ProfileSaveEnvelopeV7 canonicalSeed = candidate.CreateEnvelope(
+                    checked(openingEnvelope.generation + 1), checked(openingEnvelope.sequence + 1),
+                    DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+                byte[] canonicalBytes = SaveV7JsonCodec.EncodeProfile(canonicalSeed);
+                if (!SaveV7JsonCodec.TryDecodeProfile(canonicalBytes,
+                        out ProfileSaveEnvelopeV7 canonicalEnvelope, out SaveV7Error canonicalError))
+                    return Fail(canonicalError.Code + ": " + canonicalError.Message, out error);
+                if (canonicalEnvelope == null || canonicalSeed == null || canonicalSeed.activeExpedition == null ||
+                    canonicalEnvelope.activeExpedition == null ||
+                    !SaveV7CandidateMapper.TryValidateCommit(canonicalEnvelope, binding.Run,
+                        binding.AdmissionRegistry, out canonicalError) ||
+                    !SaveV7CandidateMapper.TryValidateTransition(openingEnvelope, null, canonicalEnvelope,
+                        out canonicalError) ||
+                    !SaveV7CandidateMapper.HasSameProfilePayload(canonicalSeed.profile, canonicalEnvelope.profile) ||
+                    !string.Equals(JsonUtility.ToJson(canonicalSeed.activeExpedition),
+                        JsonUtility.ToJson(canonicalEnvelope.activeExpedition), StringComparison.Ordinal))
+                    return Fail(canonicalError.Code == SaveV7ErrorCode.None
+                        ? "The encoded pinned V7 Tutorial candidate changed outside its canonical checkpoint projection."
+                        : canonicalError.Code + ": " + canonicalError.Message, out error);
+
+                if (!F10V7ExpeditionReadProjector.TryCreateCurrent(canonicalEnvelope,
+                        binding.AdmissionItemCatalog, binding.AdmissionRegistry,
+                        out F10V7ExpeditionReadProjection canonicalProjection, out canonicalError))
+                    return Fail(canonicalError.Code + ": " + canonicalError.Message, out error);
+
+                var canonicalCommon = canonicalProjection?.CompositionReadOnlyView;
+                var checkpointAuthority = canonicalProjection?.CheckpointAuthorityV7;
+                var sourceState = canonicalProjection?.SourceStateV7;
+                var pinEntry = sourceState?.encounterPlanPin?.entry;
+                string expectedCheckpointJson = canonicalCommon == null
+                    ? null : canonicalCommon.roomEntryCheckpointJson;
+                if (canonicalProjection == null || canonicalCommon == null || sourceState == null ||
+                    checkpointAuthority == null || checkpointAuthority.encounterEntry == null || pinEntry == null ||
+                    string.IsNullOrWhiteSpace(expectedCheckpointJson) ||
+                    !string.Equals(canonicalCommon.currentNodeId, F10V7TutorialAdvanceCandidate.C1NodeId,
+                        StringComparison.Ordinal) ||
+                    !string.Equals(sourceState.currentNodeId, F10V7TutorialAdvanceCandidate.C1NodeId,
+                        StringComparison.Ordinal) ||
+                    !string.Equals(checkpointAuthority.roomNodeId, F10V7TutorialAdvanceCandidate.C1NodeId,
+                        StringComparison.Ordinal) ||
+                    !string.Equals(checkpointAuthority.encounterEntry.nodeId,
+                        F10V7TutorialAdvanceCandidate.C1NodeId, StringComparison.Ordinal) ||
+                    !string.Equals(pinEntry.nodeId, F10V7TutorialAdvanceCandidate.C1NodeId,
+                        StringComparison.Ordinal) ||
+                    !string.Equals(checkpointAuthority.encounterEntry.resolvedPlanSha256,
+                        pinEntry.resolvedPlanSha256, StringComparison.Ordinal))
+                    return Fail("The pinned V7 candidate did not project one valid C1 checkpoint bound to its exact plan pin.", out error);
+
+                if (!string.IsNullOrWhiteSpace(capturedCommonCandidate.roomEntryCheckpointJson))
+                    return Fail("The exact binder candidate already has a room-entry checkpoint before V7 normalization.", out error);
+                ExpeditionSaveData comparisonCopy = capturedCommonCandidate.Clone();
+                if (comparisonCopy == null)
+                    return Fail("The exact captured binder candidate could not be cloned for full-state comparison.", out error);
+                comparisonCopy.roomEntryCheckpointJson = expectedCheckpointJson;
+                if (!StatesEqual(comparisonCopy, canonicalCommon))
+                    return Fail("The pinned V7 checkpoint projection differs from the captured binder candidate outside roomEntryCheckpointJson.", out error);
+                if (!ReferenceEquals(publication.CandidateSave, capturedCommonCandidate))
+                    return Fail("The prepared publication stopped retaining the exact captured binder candidate.", out error);
+
+                capturedCommonCandidate.roomEntryCheckpointJson = expectedCheckpointJson;
+                if (!ReferenceEquals(publication.CandidateSave, capturedCommonCandidate) ||
+                    !StatesEqual(capturedCommonCandidate, canonicalCommon))
+                    return Fail("The exact prepared binder candidate did not retain the canonical V7 C1 checkpoint projection.", out error);
+                return true;
+            }
+            catch (Exception exception)
+            {
+                return Fail("Could not compare the captured binder candidate to its pinned V7 C1 projection: " +
+                    exception.Message, out error);
             }
         }
 
