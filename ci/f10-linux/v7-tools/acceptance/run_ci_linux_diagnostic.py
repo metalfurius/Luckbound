@@ -1781,7 +1781,10 @@ def verify_v7_package_dependencies(project_root: Path, unity: Path, packages: li
     elif packages:
         fail("The V7 bundle has BuiltIn evidence without the exact dependency closure.")
 
-    def package_json(root: Path, record: object) -> None:
+    def package_json(root: Path, record: object, *, imported_cache: bool = False) -> None:
+        expected_sha = ("2ee4683d703a4f465202890324224b50cc2965fa3f1aea53474c612bff38739d" if imported_cache else
+                        "c6e945128e0005106ecf104e4f3f0c1e59c3f349cbf4b7e487cc0033ea8958ce")
+        expected_length = 1920 if imported_cache else 1858
         if not isinstance(record, dict) or record.get("relativePath") != "package.json":
             fail("V7 BuiltIn package.json physical evidence is missing.")
         full = root / "package.json"
@@ -1789,7 +1792,7 @@ def verify_v7_package_dependencies(project_root: Path, unity: Path, packages: li
         if (type(record.get("length")) is not int or record["length"] != info.st_size or
                 info.st_nlink != 1 or record.get("linkCount") != 1 or
                 record.get("identity") != v7_physical_identity(info) or
-                record.get("sha256") != "c6e945128e0005106ecf104e4f3f0c1e59c3f349cbf4b7e487cc0033ea8958ce" or
+                record.get("sha256") != expected_sha or info.st_size != expected_length or
                 sha256_file(full) != record["sha256"]):
             fail("V7 BuiltIn package.json bytes, identity, length or link count differ from the SDK capture.")
         try:
@@ -1798,6 +1801,9 @@ def verify_v7_package_dependencies(project_root: Path, unity: Path, packages: li
             fail(f"V7 BuiltIn package.json cannot be parsed: {exc}")
         if not isinstance(document, dict) or document.get("name") != name or document.get("version") != version:
             fail("V7 BuiltIn package.json name/version differ from the measured SDK package.")
+        if ((imported_cache and document.get("_fingerprint") != "599438892edfcc7069977206c6aed822e4ab93ff") or
+                (not imported_cache and "_fingerprint" in document)):
+            fail("V7 BuiltIn package.json does not match its fixed SDK/imported role.")
 
     def files_at(root: Path, rows: object) -> dict[str, dict[str, object]]:
         if not isinstance(rows, list) or len(rows) != len(builtin_paths):
@@ -1861,11 +1867,11 @@ def verify_v7_package_dependencies(project_root: Path, unity: Path, packages: li
         kind = imported.get("rootKind")
         if not ((kind == "sdk-root" and imported_root == sdk_root) or
                 (kind == "project-package-cache" and imported_root.parent == canonical(project_root / "Library/PackageCache") and
-                 imported_root.name.startswith(name + "@") and len(imported_root.name) > len(name) + 1)):
+                 imported_root.name == name + "@599438892edf")):
             fail("V7 BuiltIn imported root is neither the SDK nor the actual direct project cache child.")
         if imported.get("rootIdentity") != v7_physical_identity(require_plain_directory(imported_root)):
             fail("V7 BuiltIn imported-root physical identity changed.")
-        package_json(imported_root, imported.get("packageJson"))
+        package_json(imported_root, imported.get("packageJson"), imported_cache=(kind == "project-package-cache"))
         imported_files = files_at(imported_root, imported.get("files"))
         for asset_path in builtin_paths:
             if any(imported_files[asset_path][key] != sdk_files[asset_path][key]

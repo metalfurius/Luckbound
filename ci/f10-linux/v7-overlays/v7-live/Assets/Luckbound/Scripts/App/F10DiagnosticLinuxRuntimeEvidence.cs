@@ -376,6 +376,11 @@ namespace Luckbound.App
         private const string BuiltInUniversalPackageName = "com.unity.render-pipelines.universal";
         private const string BuiltInUniversalPackageVersion = "17.6.0";
         private const string BuiltInUniversalPackageJsonSha256 = "c6e945128e0005106ecf104e4f3f0c1e59c3f349cbf4b7e487cc0033ea8958ce";
+        private const int BuiltInUniversalSdkPackageJsonLength = 1858;
+        private const string BuiltInUniversalCachePackageJsonSha256 = "2ee4683d703a4f465202890324224b50cc2965fa3f1aea53474c612bff38739d";
+        private const int BuiltInUniversalCachePackageJsonLength = 1920;
+        private const string BuiltInUniversalCacheFingerprint = "599438892edfcc7069977206c6aed822e4ab93ff";
+        private const string BuiltInUniversalCacheRootLeaf = "com.unity.render-pipelines.universal@599438892edf";
         private const string PackageLockRelativePath = "Packages/packages-lock.json";
         private const string BuiltInUniversalRootRelativePath = "@editor/Data/Resources/PackageManager/BuiltInPackages/com.unity.render-pipelines.universal";
         private static readonly string[] V7BuiltInUniversalAssetPaths =
@@ -1412,8 +1417,10 @@ namespace Luckbound.App
                     !new HashSet<string>(row.dependencyAssetPaths, StringComparer.Ordinal).SetEquals(group.AssetPaths))
                     throw new InvalidDataException("A V7 BuiltIn package row differs from live PackageInfo, root, or AssetDatabase paths: " + row.packageName);
 
-                ValidateV7PackageJson(row.packageJson, resolution.SdkRoot, resolution.SdkPackageJson);
-                ValidateV7PackageJson(row.importedResolution.packageJson, resolution.ImportedRoot, resolution.ImportedPackageJson);
+                ValidateV7PackageJson(row.packageJson, resolution.SdkRoot, resolution.SdkPackageJson,
+                    V7PackageJsonKind.EditorSdkAnchor);
+                ValidateV7PackageJson(row.importedResolution.packageJson, resolution.ImportedRoot,
+                    resolution.ImportedPackageJson, V7PackageJsonKindForImportedRoot(resolution.ImportedRootKind));
                 IDictionary<string, F10DiagnosticLinuxPackageDependencyFile> sdkFiles =
                     ValidateV7PackageFileRows(row.files, resolution.SdkRoot, info.assetPath, group.AssetPaths);
                 IDictionary<string, F10DiagnosticLinuxPackageDependencyFile> importedFiles =
@@ -1474,19 +1481,21 @@ namespace Luckbound.App
                     {
                         string importedParent = Path.GetDirectoryName(importedRoot);
                         string importedName = Path.GetFileName(importedRoot);
-                        string importedPrefix = BuiltInUniversalPackageName + "@";
                         if (string.IsNullOrEmpty(importedParent) || !PathEquals(importedParent, cacheRoot) ||
-                            !importedName.StartsWith(importedPrefix, StringComparison.Ordinal) || importedName.Length <= importedPrefix.Length)
+                            !string.Equals(importedName, BuiltInUniversalCacheRootLeaf, StringComparison.Ordinal))
                             throw new InvalidDataException("BuiltIn PackageInfo.resolvedPath is neither the exact Editor SDK root nor a direct child of this project's Library/PackageCache: " + assetPath);
                         importedRootKind = "project-package-cache";
                     }
 
                     EnsureExistingDirectoryAndAncestorsArePlain(sdkRoot);
                     EnsureExistingDirectoryAndAncestorsArePlain(importedRoot);
-                    F10DiagnosticLinuxPackageJsonFile sdkPackageJson = CaptureV7PackageJson(sdkRoot);
-                    F10DiagnosticLinuxPackageJsonFile importedPackageJson = CaptureV7PackageJson(importedRoot);
-                    if (!V7PackageJsonBytesMatch(sdkPackageJson, importedPackageJson))
-                        throw new InvalidDataException("PackageCache package.json differs from the measured Editor SDK package.json.");
+                    V7PackageJsonKind importedJsonKind = V7PackageJsonKindForImportedRoot(importedRootKind);
+                    F10DiagnosticLinuxPackageJsonFile sdkPackageJson = CaptureV7PackageJson(
+                        sdkRoot, V7PackageJsonKind.EditorSdkAnchor);
+                    F10DiagnosticLinuxPackageJsonFile importedPackageJson = CaptureV7PackageJson(
+                        importedRoot, importedJsonKind);
+                    if (!V7PackageJsonPairMatches(sdkPackageJson, importedPackageJson, importedRootKind))
+                        throw new InvalidDataException("The SDK/imported package.json records do not match their fixed root-kind pins.");
                     return new V7PackageResolution(info, V7PackageResolutionKind.BuiltIn, projectRoot,
                         null, sdkRoot, importedRoot, importedRootKind, InspectDirectory(sdkRoot).Identity,
                         InspectDirectory(importedRoot).Identity, sdkPackageJson, importedPackageJson);
@@ -1505,21 +1514,25 @@ namespace Luckbound.App
             return CanonicalPath(info.resolvedPath);
         }
 
-        private static F10DiagnosticLinuxPackageJsonFile CaptureV7PackageJson(string root)
+        private static F10DiagnosticLinuxPackageJsonFile CaptureV7PackageJson(string root, V7PackageJsonKind kind)
         {
+            V7PackageJsonPin pin = GetV7PackageJsonPin(kind);
             string path = Path.Combine(root, "package.json");
             EnsurePlainFileAndAncestors(path);
             F10DiagnosticLinuxFileMetadata metadata = InspectRegularFile(path);
             string sha256 = HashFile(path);
-            if (metadata.LinkCount != 1 || !string.Equals(sha256, BuiltInUniversalPackageJsonSha256, StringComparison.Ordinal))
+            if (metadata.LinkCount != 1 || metadata.Length != pin.Length ||
+                !string.Equals(sha256, pin.Sha256, StringComparison.Ordinal))
             {
-                ObserveRejectedV7PackageJson(root, path, metadata, sha256);
-                throw new InvalidDataException("URP package.json is not the exact measured SDK record or is hard-linked: " + path);
+                ObserveRejectedV7PackageJson(root, path, metadata, sha256, kind, pin);
+                throw new InvalidDataException("URP package.json does not match its fixed root-kind pin or is hard-linked: " + path);
             }
             V7PackageJsonContent document = JsonUtility.FromJson<V7PackageJsonContent>(File.ReadAllText(path, StrictUtf8));
             if (document == null || !string.Equals(document.name, BuiltInUniversalPackageName, StringComparison.Ordinal) ||
-                !string.Equals(document.version, BuiltInUniversalPackageVersion, StringComparison.Ordinal))
-                throw new InvalidDataException("URP package.json name/version differ from the measured SDK identity: " + path);
+                !string.Equals(document.version, BuiltInUniversalPackageVersion, StringComparison.Ordinal) ||
+                (pin.Fingerprint == null ? document._fingerprint != null :
+                    !string.Equals(document._fingerprint, pin.Fingerprint, StringComparison.Ordinal)))
+                throw new InvalidDataException("URP package.json name/version/fingerprint differ from its fixed root-kind pin: " + path);
             return new F10DiagnosticLinuxPackageJsonFile
             {
                 relativePath = "package.json",
@@ -1531,20 +1544,24 @@ namespace Luckbound.App
         }
 
         private static void ObserveRejectedV7PackageJson(string root, string path,
-            F10DiagnosticLinuxFileMetadata metadata, string sha256)
+            F10DiagnosticLinuxFileMetadata metadata, string sha256, V7PackageJsonKind kind, V7PackageJsonPin pin)
         {
             // Rejected bytes remain rejected. This bounded log is diagnostic evidence only.
             try
             {
-                bool hashMismatch = !string.Equals(sha256, BuiltInUniversalPackageJsonSha256, StringComparison.Ordinal);
+                bool hashMismatch = !string.Equals(sha256, pin.Sha256, StringComparison.Ordinal);
+                bool lengthMismatch = metadata.Length != pin.Length;
                 Debug.Log("F10 V7 rejected package.json metadata: path=" + path + "; root=" + root +
                     "; sha256=" + sha256 + "; length=" + metadata.Length + "; linkCount=" + metadata.LinkCount +
-                    "; identity=" + metadata.Identity + "; hashMismatch=" + hashMismatch +
+                    "; identity=" + metadata.Identity + "; rootKind=" + kind + "; expectedSha256=" + pin.Sha256 +
+                    "; expectedLength=" + pin.Length + "; hashMismatch=" + hashMismatch +
+                    "; lengthMismatch=" + lengthMismatch +
                     "; linkMismatch=" + (metadata.LinkCount != 1));
                 ObserveRejectedV7PackageFiles(root);
-                if (!hashMismatch || metadata.LinkCount != 1 || metadata.Length < 0 || metadata.Length > 65536)
+                if ((!hashMismatch && !lengthMismatch) || metadata.LinkCount != 1 ||
+                    metadata.Length < 0 || metadata.Length > 65536)
                 {
-                    Debug.Log("F10 V7 rejected package.json capture omitted: hashMatchedOrLinksOrSize");
+                    Debug.Log("F10 V7 rejected package.json capture omitted: expectedHashOrLengthMatchedOrLinksOrSize");
                     return;
                 }
                 byte[] bytes = new byte[65537];
@@ -1614,16 +1631,13 @@ namespace Luckbound.App
         }
 
         private static void ValidateV7PackageJson(F10DiagnosticLinuxPackageJsonFile row, string root,
-            F10DiagnosticLinuxPackageJsonFile expected)
+            F10DiagnosticLinuxPackageJsonFile expected, V7PackageJsonKind kind)
         {
-            F10DiagnosticLinuxPackageJsonFile actual = CaptureV7PackageJson(root);
-            if (row == null || row.relativePath != "package.json" || row.linkCount != 1 ||
-                !IsSha256(row.sha256) || row.length < 0 || !IsPhysicalIdentity(row.identity) ||
-                !string.Equals(row.relativePath, actual.relativePath, StringComparison.Ordinal) ||
-                !string.Equals(row.sha256, actual.sha256, StringComparison.Ordinal) || row.length != actual.length ||
-                !string.Equals(row.identity, actual.identity, StringComparison.Ordinal) || row.linkCount != actual.linkCount ||
-                expected == null || !V7PackageJsonBytesMatch(row, expected))
-                throw new InvalidDataException("V7 package.json physical/hash evidence differs from the exact SDK and imported root: " + root);
+            F10DiagnosticLinuxPackageJsonFile actual = CaptureV7PackageJson(root, kind);
+            if (row == null || expected == null || !IsSha256(row.sha256) || row.length < 0 ||
+                !IsPhysicalIdentity(row.identity) || row.linkCount != 1 ||
+                !V7PackageJsonRecordsMatch(row, actual) || !V7PackageJsonRecordsMatch(row, expected))
+                throw new InvalidDataException("V7 package.json row differs from its same-root raw physical measurement: " + root);
         }
 
         private static F10DiagnosticLinuxPackageDependencyFile CaptureV7PackageFile(string root,
@@ -1731,15 +1745,49 @@ namespace Luckbound.App
                 string.Equals(first.metaSha256, second.metaSha256, StringComparison.Ordinal);
         }
 
-        private static bool V7PackageJsonBytesMatch(F10DiagnosticLinuxPackageJsonFile first,
-            F10DiagnosticLinuxPackageJsonFile second)
+        private static V7PackageJsonKind V7PackageJsonKindForImportedRoot(string rootKind)
         {
-            return first != null && second != null && first.relativePath == "package.json" &&
-                second.relativePath == "package.json" && first.length == second.length &&
-                first.linkCount == 1 && second.linkCount == 1 &&
-                string.Equals(first.sha256, BuiltInUniversalPackageJsonSha256, StringComparison.Ordinal) &&
-                string.Equals(second.sha256, BuiltInUniversalPackageJsonSha256, StringComparison.Ordinal) &&
-                string.Equals(first.sha256, second.sha256, StringComparison.Ordinal);
+            switch (rootKind)
+            {
+                case "sdk-root": return V7PackageJsonKind.EditorSdkAnchor;
+                case "project-package-cache": return V7PackageJsonKind.ImportedProjectPackageCache;
+                default: throw new InvalidDataException("V7 imported package.json root kind is not resolved by the BuiltIn resolver: " + (rootKind ?? "<null>"));
+            }
+        }
+
+        private static V7PackageJsonPin GetV7PackageJsonPin(V7PackageJsonKind kind)
+        {
+            switch (kind)
+            {
+                case V7PackageJsonKind.EditorSdkAnchor:
+                    return new V7PackageJsonPin(BuiltInUniversalPackageJsonSha256,
+                        BuiltInUniversalSdkPackageJsonLength, null);
+                case V7PackageJsonKind.ImportedProjectPackageCache:
+                    return new V7PackageJsonPin(BuiltInUniversalCachePackageJsonSha256,
+                        BuiltInUniversalCachePackageJsonLength, BuiltInUniversalCacheFingerprint);
+                default:
+                    throw new InvalidDataException("V7 package.json role is not one of the fixed SDK/cache pins.");
+            }
+        }
+
+        private static bool V7PackageJsonPinMatches(F10DiagnosticLinuxPackageJsonFile row, V7PackageJsonKind kind)
+        {
+            V7PackageJsonPin pin = GetV7PackageJsonPin(kind);
+            return row != null && row.relativePath == "package.json" && row.length == pin.Length &&
+                row.linkCount == 1 && IsPhysicalIdentity(row.identity) &&
+                string.Equals(row.sha256, pin.Sha256, StringComparison.Ordinal);
+        }
+
+        private static bool V7PackageJsonPairMatches(F10DiagnosticLinuxPackageJsonFile sdk,
+            F10DiagnosticLinuxPackageJsonFile imported, string importedRootKind)
+        {
+            V7PackageJsonKind importedKind = V7PackageJsonKindForImportedRoot(importedRootKind);
+            if (!V7PackageJsonPinMatches(sdk, V7PackageJsonKind.EditorSdkAnchor) ||
+                !V7PackageJsonPinMatches(imported, importedKind))
+                return false;
+            return importedKind == V7PackageJsonKind.EditorSdkAnchor
+                ? V7PackageJsonRecordsMatch(sdk, imported)
+                : importedKind == V7PackageJsonKind.ImportedProjectPackageCache;
         }
 
         private static bool V7PackageResolutionMatches(V7PackageResolution left, V7PackageResolution right)
@@ -1881,6 +1929,26 @@ namespace Luckbound.App
             BuiltIn
         }
 
+        private enum V7PackageJsonKind
+        {
+            EditorSdkAnchor,
+            ImportedProjectPackageCache
+        }
+
+        private sealed class V7PackageJsonPin
+        {
+            internal V7PackageJsonPin(string sha256, long length, string fingerprint)
+            {
+                Sha256 = sha256;
+                Length = length;
+                Fingerprint = fingerprint;
+            }
+
+            internal string Sha256 { get; }
+            internal long Length { get; }
+            internal string Fingerprint { get; }
+        }
+
         private sealed class V7PackageResolution
         {
             internal V7PackageResolution(PackageInfo info, V7PackageResolutionKind kind, string projectRoot,
@@ -1935,6 +2003,7 @@ namespace Luckbound.App
         {
             public string name;
             public string version;
+            public string _fingerprint;
         }
 
         private static IDictionary<string, F10DiagnosticLinuxInventoryFile> ValidateInventoryShape(
