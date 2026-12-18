@@ -2162,7 +2162,7 @@ namespace Luckbound.App
 
             var verificationErrors = new ExceptionDispatchInfo[discoveredPaths.Count];
             Parallel.For(0, discoveredPaths.Count,
-                new ParallelOptions { MaxDegreeOfParallelism = 2 }, ordinal =>
+                new ParallelOptions { MaxDegreeOfParallelism = 4 }, ordinal =>
                 {
                     try
                     {
