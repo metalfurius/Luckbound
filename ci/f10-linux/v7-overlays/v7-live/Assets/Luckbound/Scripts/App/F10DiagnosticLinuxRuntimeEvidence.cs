@@ -2161,20 +2161,35 @@ namespace Luckbound.App
             }
 
             var verificationErrors = new ExceptionDispatchInfo[discoveredPaths.Count];
-            Parallel.For(0, discoveredPaths.Count,
-                new ParallelOptions { MaxDegreeOfParallelism = 4 }, ordinal =>
+            // BEGIN F10V7 length priority extraction.
+            int[] verificationOrder = Enumerable.Range(0, discoveredPaths.Count)
+                .OrderByDescending(ordinal => expected[discoveredPaths[ordinal]].length)
+                .ThenBy(ordinal => ordinal)
+                .ToArray();
+            // END F10V7 length priority extraction.
+
+            long cursor = -1;
+            int laneCount = Math.Min(4, verificationOrder.Length);
+            Parallel.For(0, laneCount,
+                new ParallelOptions { MaxDegreeOfParallelism = 4 }, lane =>
                 {
-                    try
+                    while (true)
                     {
-                        VerifyActualInventoryEntry(projectRoot, discoveredPaths[ordinal], expected,
-                            new HashSet<string>(StringComparer.Ordinal));
-                    }
-                    catch (Exception exception)
-                    {
-                        verificationErrors[ordinal] = ExceptionDispatchInfo.Capture(exception);
+                        long rank = System.Threading.Interlocked.Increment(ref cursor);
+                        if (rank >= verificationOrder.Length)
+                            return;
+                        int ordinal = verificationOrder[(int)rank];
+                        try
+                        {
+                            VerifyActualInventoryEntry(projectRoot, discoveredPaths[ordinal], expected,
+                                new HashSet<string>(StringComparer.Ordinal));
+                        }
+                        catch (Exception exception)
+                        {
+                            verificationErrors[ordinal] = ExceptionDispatchInfo.Capture(exception);
+                        }
                     }
                 });
-
             for (int ordinal = 0; ordinal < verificationErrors.Length; ordinal++)
                 if (verificationErrors[ordinal] != null)
                     verificationErrors[ordinal].Throw();
