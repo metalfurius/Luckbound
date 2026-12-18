@@ -5,9 +5,11 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 using UnityEditor;
 using UnityEditor.PackageManager;
 using UnityEngine;
@@ -593,7 +595,7 @@ namespace Luckbound.App
             if (!string.Equals(ComputeInventorySha256(receipt.finalInventory), receipt.finalInventorySha256, StringComparison.Ordinal))
                 throw new InvalidDataException("The V7 final inventory digest does not match its measured rows.");
             phaseClock.Restart();
-            try { VerifyWholeProjectInventory(root, after); }
+            try { VerifyWholeProjectInventoryForV7Opening(root, after); }
             finally { phaseClock.Stop(); inventoryTicks = phaseClock.ElapsedTicks; }
 
             HashSet<string> generatedPaths = V7GeneratedPaths();
@@ -2107,6 +2109,80 @@ namespace Luckbound.App
             if (!actualPaths.SetEquals(expected.Keys))
                 throw new InvalidDataException("The current protected project tree does not match the measured full copy inventory.");
         }
+
+        // BEGIN F10V7 inventory parallel fixture extraction.
+        private static void VerifyWholeProjectInventoryForV7Opening(string projectRoot,
+            IDictionary<string, F10DiagnosticLinuxInventoryFile> expected)
+        {
+            var discoveredPaths = new List<string>();
+            var actualPaths = new HashSet<string>(StringComparer.Ordinal);
+            ExceptionDispatchInfo discoveryError = null;
+            try
+            {
+                foreach (string rootName in InventoryRootNames)
+                {
+                    string rootPath = ProjectPath(projectRoot, rootName);
+                    EnsureExistingDirectoryAndAncestorsArePlain(rootPath);
+                    var pending = new Stack<string>();
+                    pending.Push(rootPath);
+                    while (pending.Count > 0)
+                    {
+                        string directory = pending.Pop();
+                        EnsureExistingDirectoryAndAncestorsArePlain(directory);
+                        foreach (string childDirectory in Directory.GetDirectories(directory))
+                        {
+                            EnsurePlainDirectoryAndAncestors(childDirectory);
+                            pending.Push(childDirectory);
+                        }
+                        foreach (string file in Directory.GetFiles(directory))
+                        {
+                            string relative = NormalizeRelativePath(ToRelativePath(projectRoot, file));
+                            if (!actualPaths.Add(relative))
+                                throw new InvalidDataException("The current protected project inventory repeats a path: " + relative);
+                            if (!expected.TryGetValue(relative, out _))
+                                throw new InvalidDataException("The current protected project contains an unmeasured path: " + relative);
+                            discoveredPaths.Add(relative);
+                        }
+                    }
+                }
+                foreach (string relativePath in RequiredExternalInventoryPaths)
+                {
+                    string relative = NormalizeRelativePath(relativePath);
+                    if (!actualPaths.Add(relative))
+                        throw new InvalidDataException("The current protected project inventory repeats a path: " + relative);
+                    if (!expected.TryGetValue(relative, out _))
+                        throw new InvalidDataException("The current protected project contains an unmeasured path: " + relative);
+                    discoveredPaths.Add(relative);
+                }
+            }
+            catch (Exception exception)
+            {
+                discoveryError = ExceptionDispatchInfo.Capture(exception);
+            }
+
+            var verificationErrors = new ExceptionDispatchInfo[discoveredPaths.Count];
+            Parallel.For(0, discoveredPaths.Count,
+                new ParallelOptions { MaxDegreeOfParallelism = 2 }, ordinal =>
+                {
+                    try
+                    {
+                        VerifyActualInventoryEntry(projectRoot, discoveredPaths[ordinal], expected,
+                            new HashSet<string>(StringComparer.Ordinal));
+                    }
+                    catch (Exception exception)
+                    {
+                        verificationErrors[ordinal] = ExceptionDispatchInfo.Capture(exception);
+                    }
+                });
+
+            for (int ordinal = 0; ordinal < verificationErrors.Length; ordinal++)
+                if (verificationErrors[ordinal] != null)
+                    verificationErrors[ordinal].Throw();
+            if (discoveryError != null) discoveryError.Throw();
+            if (!actualPaths.SetEquals(expected.Keys))
+                throw new InvalidDataException("The current protected project tree does not match the measured full copy inventory.");
+        }
+        // END F10V7 inventory parallel fixture extraction.
 
         private static void VerifyActualInventoryEntry(string projectRoot, string relativePath,
             IDictionary<string, F10DiagnosticLinuxInventoryFile> expected, ISet<string> actualPaths)
