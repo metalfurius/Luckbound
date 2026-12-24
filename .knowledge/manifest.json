@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "contractVersion": 1,
+  "repository": "metalfurius/Luckbound",
+  "hub": "metalfurius/project-knowledge",
+  "role": "source",
+  "lifecycle": "active",
+  "privacy": "standard",
+  "documents": [
+    ".knowledge/README.md"
+  ]
+}
